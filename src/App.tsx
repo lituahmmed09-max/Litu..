@@ -5,7 +5,6 @@ import {
   doc,
   limit,
   onSnapshot,
-  orderBy,
   query,
   where,
 } from 'firebase/firestore';
@@ -94,6 +93,7 @@ function ZynkoApp() {
 
   const [profiles, setProfiles] = useState<PublicProfile[]>([]);
   const [posts, setPosts] = useState<PostDoc[]>([]);
+  const [postsError, setPostsError] = useState<string | null>(null);
   const [stories, setStories] = useState<StoryDoc[]>([]);
   const [storyMusic, setStoryMusic] = useState<StoryMusicDoc[]>([]);
   const [groups, setGroups] = useState<GroupDoc[]>([]);
@@ -250,32 +250,100 @@ function ZynkoApp() {
       }
     );
 
+    // Resilient posts listener: avoids orderBy(createdAt) exclusion and falls back to rule-scoped queries if needed
+    const postMap = new Map<string, PostDoc>();
+    const syncPosts = () => {
+      const merged = Array.from(postMap.values());
+      merged.sort((a, b) => {
+        const aTs = toMillis(a.createdAt || (a as unknown as { timestamp?: number }).timestamp);
+        const bTs = toMillis(b.createdAt || (b as unknown as { timestamp?: number }).timestamp);
+        return bTs - aTs;
+      });
+      setPosts(merged);
+    };
+
+    const fallbackPostUnsubs: Array<() => void> = [];
+    const startFallbackPostQueries = () => {
+      if (fallbackPostUnsubs.length > 0) return;
+      const queries = [
+        query(collection(db, 'posts'), where('visibility', '==', 'PUBLIC'), limit(100)),
+        query(collection(db, 'posts'), where('authorId', '==', uid), limit(60)),
+        query(collection(db, 'posts'), where('audienceUids', 'array-contains', uid), limit(60)),
+      ];
+      queries.forEach((qRef) => {
+        const u = onSnapshot(
+          qRef,
+          (snap) => {
+            setPostsError(null);
+            snap.docs.forEach((d) =>
+              postMap.set(d.id, { id: d.id, ...(d.data() as Omit<PostDoc, 'id'>) })
+            );
+            syncPosts();
+          },
+          (err) => {
+            handleFirestoreError(err, OperationType.LIST, 'posts', true);
+          }
+        );
+        fallbackPostUnsubs.push(u);
+      });
+    };
+
     const unsubPosts = onSnapshot(
-      query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(120)),
+      query(collection(db, 'posts'), limit(150)),
       (snap) => {
-        const list: PostDoc[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<PostDoc, 'id'>),
-        }));
-        setPosts(list);
+        setPostsError(null);
+        postMap.clear();
+        snap.docs.forEach((d) =>
+          postMap.set(d.id, { id: d.id, ...(d.data() as Omit<PostDoc, 'id'>) })
+        );
+        syncPosts();
       },
       (err) => {
         handleFirestoreError(err, OperationType.LIST, 'posts', true);
+        setPostsError(err instanceof Error ? err.message : 'Unable to load posts');
+        startFallbackPostQueries();
       }
     );
+
+    const storyMap = new Map<string, StoryDoc>();
+    const syncStories = () => {
+      const merged = Array.from(storyMap.values());
+      merged.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+      setStories(merged);
+    };
+    const fallbackStoryUnsubs: Array<() => void> = [];
+    const startFallbackStoryQueries = () => {
+      if (fallbackStoryUnsubs.length > 0) return;
+      [
+        query(collection(db, 'stories'), where('moderationStatus', '==', 'ACTIVE'), limit(80)),
+        query(collection(db, 'stories'), where('authorId', '==', uid), limit(40)),
+      ].forEach((qRef) => {
+        const u = onSnapshot(
+          qRef,
+          (snap) => {
+            snap.docs.forEach((d) =>
+              storyMap.set(d.id, { id: d.id, ...(d.data() as Omit<StoryDoc, 'id'>) })
+            );
+            syncStories();
+          },
+          () => {}
+        );
+        fallbackStoryUnsubs.push(u);
+      });
+    };
 
     const unsubStories = onSnapshot(
       query(collection(db, 'stories'), limit(120)),
       (snap) => {
-        const list: StoryDoc[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<StoryDoc, 'id'>),
-        }));
-        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-        setStories(list);
+        storyMap.clear();
+        snap.docs.forEach((d) =>
+          storyMap.set(d.id, { id: d.id, ...(d.data() as Omit<StoryDoc, 'id'>) })
+        );
+        syncStories();
       },
       (err) => {
         handleFirestoreError(err, OperationType.LIST, 'stories', true);
+        startFallbackStoryQueries();
       }
     );
 
@@ -426,7 +494,9 @@ function ZynkoApp() {
       unsubMyProfile();
       unsubProfiles();
       unsubPosts();
+      fallbackPostUnsubs.forEach((u) => u());
       unsubStories();
+      fallbackStoryUnsubs.forEach((u) => u());
       unsubStoryMusic();
       unsubGroups();
       unsubIncomingReq();
@@ -527,8 +597,9 @@ function ZynkoApp() {
         if (authorProf?.profileLocked && !friendIds.includes(post.authorId)) {
           return false;
         }
-        if (post.visibility === 'ONLY_ME') return false;
-        if (post.visibility === 'FRIENDS') {
+        const vis = (post.visibility || 'PUBLIC').toUpperCase();
+        if (vis === 'ONLY_ME' || vis === 'PRIVATE') return false;
+        if (vis === 'FRIENDS') {
           const isFriend = friendIds.includes(post.authorId);
           const inAudience = post.audienceUids?.includes(uid);
           if (!isFriend && !inAudience) return false;
@@ -1141,7 +1212,9 @@ function ZynkoApp() {
                     No posts match this view yet.
                   </p>
                   <p className="text-xs text-zinc-500">
-                    Share a photo collage, video, story, or update to get started.
+                    {postsError
+                      ? `Sync note: ${postsError}`
+                      : 'Share a photo collage, video, story, or update to get started.'}
                   </p>
                 </div>
               ) : (

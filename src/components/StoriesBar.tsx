@@ -88,7 +88,11 @@ export const StoriesBar: React.FC<StoriesBarProps> = ({
       .filter((s) => {
         if (s.moderationStatus === 'REMOVED') return false;
         if (blockedIds.includes(s.authorId)) return false;
-        if (s.expiresAt && s.expiresAt < now) return false;
+        if (s.expiresAt) {
+          const rawExp = toMillis(s.expiresAt);
+          const expMs = rawExp > 0 && rawExp < 1e12 ? rawExp * 1000 : rawExp;
+          if (expMs > 0 && expMs < now) return false;
+        }
         const createdMs = toMillis(s.createdAt);
         if (!s.expiresAt && createdMs && now - createdMs > 24 * 60 * 60 * 1000) {
           return false;
