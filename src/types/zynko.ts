@@ -1,5 +1,5 @@
 export const OWNER_EMAIL = 'lituahmmed85@gmail.com';
-export const ANDROID_APK_URL = 'https://zynko.varcel.app';
+export const ANDROID_APK_URL = 'https://zynko.vercel.app';
 export const DEFAULT_COMMENT_LIMIT_NOTE =
   'Your Comment Limit Time.. Limit Close And Comment Automatic Unblock';
 export const NAME_COOLDOWN_DAYS = 20;
