@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
+  doc,
+  getDoc,
   limit,
   onSnapshot,
-  orderBy,
   query,
 } from 'firebase/firestore';
 import {
@@ -52,6 +53,7 @@ interface MessengerViewProps {
   blockedIds: string[];
   initialTargetUid?: string | null;
   initialGroupId?: string | null;
+  onOpenProfile?: (uid: string) => void;
   onImageClick: (src: string) => void;
 }
 
@@ -66,6 +68,7 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   blockedIds,
   initialTargetUid,
   initialGroupId,
+  onOpenProfile,
   onImageClick,
 }) => {
   const [threadMode, setThreadMode] = useState<'dm' | 'group'>(
@@ -121,11 +124,84 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
     }
   }, [initialGroupId]);
 
+  const [extraProfiles, setExtraProfiles] = useState<Map<string, PublicProfile>>(
+    () => new Map()
+  );
+  const fetchedUidsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const missing = new Set<string>();
+    const existingIds = new Set(profiles.map((p) => p.userId));
+    conversations.forEach((conv) => {
+      conv.participantIds?.forEach((id) => {
+        if (id && id !== currentUid && !existingIds.has(id) && !fetchedUidsRef.current.has(id)) {
+          missing.add(id);
+        }
+      });
+    });
+    if (selectedUid && !existingIds.has(selectedUid) && !fetchedUidsRef.current.has(selectedUid)) {
+      missing.add(selectedUid);
+    }
+    if (missing.size === 0) return;
+
+    missing.forEach(async (uid) => {
+      fetchedUidsRef.current.add(uid);
+      try {
+        const profSnap = await getDoc(doc(db, 'public_profiles', uid));
+        if (profSnap.exists()) {
+          const data = profSnap.data() as PublicProfile;
+          setExtraProfiles((prev) => {
+            const next = new Map(prev);
+            next.set(uid, { ...data, userId: uid });
+            return next;
+          });
+          return;
+        }
+      } catch {
+        // Ignore and try users doc
+      }
+      try {
+        const userSnap = await getDoc(doc(db, 'users', uid));
+        if (userSnap.exists()) {
+          const u = userSnap.data() as Record<string, unknown>;
+          const fallbackName = String(
+            u.name || u.displayName || u.username || (typeof u.email === 'string' ? u.email.split('@')[0] : '') || `User ${uid.slice(0, 6)}`
+          );
+          setExtraProfiles((prev) => {
+            const next = new Map(prev);
+            next.set(uid, {
+              userId: uid,
+              name: fallbackName,
+              username: String(u.username || uid.slice(0, 8)),
+              usernameLower: String(u.username || uid.slice(0, 8)).toLowerCase(),
+              bio: String(u.bio || ''),
+              location: String(u.location || ''),
+              avatarMediaId: String(u.avatarMediaId || ''),
+              avatarUrl: String(u.avatarUrl || u.photoUrl || u.photoURL || ''),
+              coverMediaId: String(u.coverMediaId || ''),
+              friendsCount: 0,
+              followersCount: 0,
+              followingCount: 0,
+              postsCount: 0,
+              online: Boolean(u.online),
+              accountStatus: (u.accountStatus as PublicProfile['accountStatus']) || 'ACTIVE',
+              whoCanSendRequests: 'EVERYONE',
+            });
+            return next;
+          });
+        }
+      } catch {
+        // Ignore
+      }
+    });
+  }, [conversations, profiles, currentUid, selectedUid]);
+
   const profileMap = useMemo(() => {
     const map = new Map<string, PublicProfile>();
+    extraProfiles.forEach((p, k) => map.set(k, p));
     profiles.forEach((p) => map.set(p.userId, p));
     return map;
-  }, [profiles]);
+  }, [profiles, extraProfiles]);
 
   const activeConvId =
     threadMode === 'dm' && selectedUid ? pairId(currentUid, selectedUid) : null;
@@ -143,7 +219,7 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
       return;
     }
 
-    const q = query(targetPath, orderBy('createdAt', 'asc'), limit(150));
+    const q = query(targetPath, limit(150));
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -151,7 +227,11 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
           id: d.id,
           ...(d.data() as Omit<MessageDoc, 'id'>),
         }));
-        list.sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
+        list.sort((a, b) => {
+          const aTs = toMillis(a.createdAt || (a as unknown as { timestamp?: number }).timestamp);
+          const bTs = toMillis(b.createdAt || (b as unknown as { timestamp?: number }).timestamp);
+          return aTs - bTs;
+        });
         setMessages(list);
         setTimeout(() => {
           bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -297,12 +377,17 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   };
 
   const selectedProfile = selectedUid ? profileMap.get(selectedUid) : null;
+  const selectedSenderFallbackName = useMemo(() => {
+    if (!selectedUid) return '';
+    const msg = messages.find((m) => m.senderId === selectedUid && m.senderName);
+    return msg?.senderName || '';
+  }, [messages, selectedUid]);
   const selectedGroup = groups.find((g) => g.id === selectedGroupId) || null;
   const hasSelection = Boolean(selectedUid || selectedGroupId);
 
   const availablePeople = useMemo(() => {
     const q = pickerSearch.trim().toLowerCase();
-    return profiles.filter(
+    return Array.from(profileMap.values()).filter(
       (p) =>
         p.userId !== currentUid &&
         p.accountStatus !== 'BANNED' &&
@@ -310,9 +395,10 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
         !blockedIds.includes(p.userId) &&
         (!q ||
           p.name.toLowerCase().includes(q) ||
-          p.username.toLowerCase().includes(q))
+          p.username.toLowerCase().includes(q) ||
+          p.userId.toLowerCase().includes(q))
     );
-  }, [profiles, currentUid, blockedIds, pickerSearch]);
+  }, [profileMap, currentUid, blockedIds, pickerSearch]);
 
   return (
     <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-12 h-[calc(100vh-11rem)] md:h-[calc(100vh-7.5rem)] min-h-[500px]">
@@ -470,8 +556,26 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
             ) : (
               conversations.map((conv) => {
                 const otherUid =
-                  conv.participantIds.find((id) => id !== currentUid) || '';
+                  conv.participantIds?.find((id) => id !== currentUid) ||
+                  (conv.id.includes('_')
+                    ? conv.id.split('_').find((part) => part !== currentUid)
+                    : '') ||
+                  conv.participantIds?.[0] ||
+                  '';
                 const other = profileMap.get(otherUid);
+                const convAny = conv as unknown as Record<string, unknown>;
+                const participantNames = convAny.participantNames as
+                  | Record<string, string>
+                  | undefined;
+                const displayName =
+                  other?.name ||
+                  participantNames?.[otherUid] ||
+                  (otherUid ? `ID: ${otherUid.slice(0, 10)}` : 'Zynko User');
+                const previewMsg =
+                  conv.lastMessage ||
+                  (convAny.lastText as string | undefined) ||
+                  (convAny.lastMessageText as string | undefined) ||
+                  'Start a conversation';
                 const isSelected = otherUid === selectedUid;
                 return (
                   <button
@@ -488,7 +592,7 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                     }`}
                   >
                     <Avatar
-                      name={other?.name || 'Zynko User'}
+                      name={displayName}
                       avatarUrl={other?.avatarUrl}
                       avatarMediaId={other?.avatarMediaId}
                       online={other?.online}
@@ -497,7 +601,14 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-sm truncate">
-                          {other?.name || 'Zynko User'}
+                          {displayName}
+                          <span className="ml-1.5 text-[11px] font-normal text-zinc-500">
+                            {other?.username
+                              ? `@${other.username}`
+                              : otherUid
+                                ? `(${otherUid.slice(0, 6)})`
+                                : ''}
+                          </span>
                         </span>
                         <span className="text-[11px] text-zinc-400 shrink-0">
                           {formatRelativeTime(conv.lastMessageAt || conv.updatedAt)}
@@ -505,7 +616,7 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                       </div>
                       <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
                         {conv.lastSenderId === currentUid ? 'You: ' : ''}
-                        {conv.lastMessage || 'Start a conversation'}
+                        {previewMsg}
                       </p>
                     </div>
                   </button>
@@ -576,9 +687,19 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                 <ArrowLeft className="w-5 h-5" />
               </button>
               {threadMode === 'dm' ? (
-                <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedUid && onOpenProfile) onOpenProfile(selectedUid);
+                  }}
+                  className="flex items-center gap-3 min-w-0 text-left cursor-pointer"
+                >
                   <Avatar
-                    name={selectedProfile?.name || 'Zynko User'}
+                    name={
+                      selectedProfile?.name ||
+                      selectedSenderFallbackName ||
+                      (selectedUid ? `ID: ${selectedUid.slice(0, 8)}` : 'Zynko User')
+                    }
                     avatarUrl={selectedProfile?.avatarUrl}
                     avatarMediaId={selectedProfile?.avatarMediaId}
                     online={selectedProfile?.online}
@@ -586,15 +707,21 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                   />
                   <div className="min-w-0">
                     <div className="font-semibold text-sm truncate">
-                      {selectedProfile?.name || 'Zynko User'}
+                      {selectedProfile?.name ||
+                        selectedSenderFallbackName ||
+                        (selectedUid ? `ID: ${selectedUid.slice(0, 10)}` : 'Zynko User')}
                     </div>
-                    <div className="text-[11px] text-zinc-500">
+                    <div className="text-[11px] text-zinc-500 truncate">
                       {selectedProfile?.online
                         ? 'Online now'
-                        : `@${selectedProfile?.username || 'zynko'}`}
+                        : selectedProfile?.username
+                          ? `@${selectedProfile.username}`
+                          : selectedUid
+                            ? `ID: ${selectedUid}`
+                            : 'zynko'}
                     </div>
                   </div>
-                </>
+                </button>
               ) : (
                 <>
                   <div className="w-9 h-9 rounded-full bg-gradient-to-br from-violet-600 to-blue-600 text-white flex items-center justify-center shrink-0">

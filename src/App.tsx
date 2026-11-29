@@ -3,6 +3,7 @@ import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   query,
@@ -10,7 +11,6 @@ import {
 } from 'firebase/firestore';
 import {
   Bell,
-  Download,
   Film,
   Headphones,
   Home,
@@ -23,7 +23,6 @@ import {
   Settings,
   ShieldAlert,
   ShieldBan,
-  Smartphone,
   Star,
   Sun,
   User as UserIcon,
@@ -55,7 +54,6 @@ import {
   updateUserSettings,
 } from './lib/zynkoApi';
 import {
-  ANDROID_APK_URL,
   ConversationDoc,
   FollowDoc,
   FriendRequestDoc,
@@ -122,7 +120,10 @@ function ZynkoApp() {
     index: number;
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [apkBannerDismissed, setApkBannerDismissed] = useState(false);
+  const [resolvedExtraProfiles, setResolvedExtraProfiles] = useState<
+    Map<string, PublicProfile>
+  >(() => new Map());
+  const fetchedProfileUidsRef = useRef<Set<string>>(new Set());
 
   // Appeal state on locked/banned screen
   const [bannedAppealText, setBannedAppealText] = useState('');
@@ -546,11 +547,123 @@ function ZynkoApp() {
     }
   }, [firebaseUser, profiles, posts]);
 
+  // Hydrate missing user profiles via single-doc reads (public_profiles -> users fallback)
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const loadedIds = new Set(profiles.map((p) => p.userId));
+    const neededIds = new Set<string>();
+
+    const consider = (id?: string | null) => {
+      if (!id || loadedIds.has(id) || fetchedProfileUidsRef.current.has(id)) return;
+      neededIds.add(id);
+    };
+
+    conversations.forEach((c) => c.participantIds?.forEach((id) => consider(id)));
+    friendships.forEach((f) => f.userIds?.forEach((id) => consider(id)));
+    incomingReqs.forEach((r) => {
+      consider(r.fromUid);
+      consider(r.toUid);
+    });
+    outgoingReqs.forEach((r) => {
+      consider(r.fromUid);
+      consider(r.toUid);
+    });
+    followingDocs.forEach((f) => consider(f.followingId));
+    followerDocs.forEach((f) => consider(f.followerId));
+    notifications.forEach((n) => consider(n.actorId));
+    posts.forEach((p) => {
+      consider(p.authorId);
+    });
+    stories.forEach((s) => consider(s.authorId));
+    consider(viewedProfileUid);
+    consider(chatTargetUid);
+
+    if (neededIds.size === 0) return;
+
+    neededIds.forEach(async (targetUid) => {
+      fetchedProfileUidsRef.current.add(targetUid);
+      try {
+        const profSnap = await getDoc(doc(db, 'public_profiles', targetUid));
+        if (profSnap.exists()) {
+          const data = profSnap.data() as PublicProfile;
+          setResolvedExtraProfiles((prev) => {
+            const next = new Map(prev);
+            next.set(targetUid, { ...data, userId: targetUid });
+            return next;
+          });
+          return;
+        }
+      } catch {
+        // Fallback to users doc
+      }
+
+      try {
+        const userSnap = await getDoc(doc(db, 'users', targetUid));
+        if (userSnap.exists()) {
+          const u = userSnap.data() as Record<string, unknown>;
+          const fallbackName = String(
+            u.name ||
+              u.displayName ||
+              u.username ||
+              (typeof u.email === 'string' ? u.email.split('@')[0] : '') ||
+              `User ${targetUid.slice(0, 6)}`
+          );
+          const uname = String(u.username || targetUid.slice(0, 8));
+          setResolvedExtraProfiles((prev) => {
+            const next = new Map(prev);
+            next.set(targetUid, {
+              userId: targetUid,
+              name: fallbackName,
+              username: uname,
+              usernameLower: uname.toLowerCase(),
+              bio: String(u.bio || ''),
+              location: String(u.location || ''),
+              avatarMediaId: String(u.avatarMediaId || ''),
+              avatarUrl: String(u.avatarUrl || u.photoUrl || u.photoURL || ''),
+              coverMediaId: String(u.coverMediaId || ''),
+              friendsCount: 0,
+              followersCount: 0,
+              followingCount: 0,
+              postsCount: 0,
+              online: Boolean(u.online),
+              accountStatus:
+                (u.accountStatus as PublicProfile['accountStatus']) || 'ACTIVE',
+              whoCanSendRequests: 'EVERYONE',
+            });
+            return next;
+          });
+        }
+      } catch {
+        // Non-fatal
+      }
+    });
+  }, [
+    firebaseUser,
+    profiles,
+    conversations,
+    friendships,
+    incomingReqs,
+    outgoingReqs,
+    followingDocs,
+    followerDocs,
+    notifications,
+    posts,
+    stories,
+    viewedProfileUid,
+    chatTargetUid,
+  ]);
+
   const profilesMap = useMemo(() => {
     const map = new Map<string, PublicProfile>();
+    resolvedExtraProfiles.forEach((p, k) => map.set(k, p));
     profiles.forEach((p) => map.set(p.userId, p));
     return map;
-  }, [profiles]);
+  }, [profiles, resolvedExtraProfiles]);
+
+  const allProfiles = useMemo(
+    () => Array.from(profilesMap.values()),
+    [profilesMap]
+  );
 
   const friendIds = useMemo(() => {
     if (!firebaseUser) return [];
@@ -802,7 +915,7 @@ function ZynkoApp() {
   const activeProfileTarget =
     profilesMap.get(viewedProfileUid || firebaseUser.uid) || myProfile;
 
-  const onlineFriends = profiles.filter(
+  const onlineFriends = allProfiles.filter(
     (p) =>
       p.userId !== firebaseUser.uid &&
       friendIds.includes(p.userId) &&
@@ -1012,16 +1125,6 @@ function ZynkoApp() {
           </div>
 
           <div className="space-y-1.5 pt-3 border-t border-zinc-200/80 dark:border-zinc-800/80">
-            <a
-              href={ANDROID_APK_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full min-h-[38px] px-3 py-2 rounded-xl text-xs font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50/80 dark:bg-indigo-950/30 hover:bg-indigo-100 dark:hover:bg-indigo-950/50 flex items-center gap-2"
-            >
-              <Smartphone className="w-4 h-4 shrink-0" />
-              Download Android App
-            </a>
-
             <button
               type="button"
               onClick={() => setSupportOpen(true)}
@@ -1083,44 +1186,6 @@ function ZynkoApp() {
             nav === 'messenger' || nav === 'owner' ? 'max-w-5xl' : 'max-w-2xl'
           }`}
         >
-          {/* Post-login Android APK Download Banner */}
-          {!apkBannerDismissed && nav !== 'messenger' && nav !== 'owner' && (
-            <div className="mb-4 rounded-2xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 text-white p-3.5 sm:px-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                  <Smartphone className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs sm:text-sm font-semibold truncate">
-                    Get Zynko on Android
-                  </div>
-                  <div className="text-[11px] text-white/85 truncate">
-                    Same account, instant stories, messenger &amp; live sync.
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <a
-                  href={ANDROID_APK_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3.5 py-2 rounded-xl bg-white text-indigo-700 text-xs font-semibold flex items-center gap-1.5 hover:bg-white/95"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Download Zynko Android App (APK)
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setApkBannerDismissed(true)}
-                  aria-label="Dismiss banner"
-                  className="p-1.5 rounded-lg text-white/75 hover:text-white hover:bg-white/10 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
-
           {nav === 'feed' && (
             <div className="space-y-4">
               {highlightedPostId && (
@@ -1293,7 +1358,7 @@ function ZynkoApp() {
               onQueryChange={setGlobalSearch}
               activeTab={searchTab}
               onTabChange={setSearchTab}
-              profiles={profiles}
+              profiles={allProfiles}
               groups={groups}
               posts={accessiblePosts}
               currentUid={firebaseUser.uid}
@@ -1315,7 +1380,7 @@ function ZynkoApp() {
             <FriendsView
               currentUid={firebaseUser.uid}
               currentProfile={myProfile}
-              profiles={profiles}
+              profiles={allProfiles}
               friendIds={friendIds}
               followingIds={followingIds}
               followerIds={followerIds}
@@ -1336,10 +1401,11 @@ function ZynkoApp() {
               }
               conversations={conversations}
               groups={groups}
-              profiles={profiles}
+              profiles={allProfiles}
               blockedIds={blockedIds}
               initialTargetUid={chatTargetUid}
               initialGroupId={chatGroupId}
+              onOpenProfile={openProfile}
               onImageClick={setLightboxSrc}
             />
           )}
@@ -1439,7 +1505,7 @@ function ZynkoApp() {
           {nav === 'owner' && ownerMode && (
             <StealthOwnerConsole
               currentUser={firebaseUser}
-              profiles={profiles}
+              profiles={allProfiles}
               posts={posts}
               stories={stories}
               storyMusic={storyMusic}

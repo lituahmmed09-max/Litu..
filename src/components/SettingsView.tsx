@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { collection, onSnapshot, query } from 'firebase/firestore';
 import {
-  Download,
   Film,
   Headphones,
   Heart,
@@ -10,7 +9,6 @@ import {
   LogOut,
   Moon,
   ShieldAlert,
-  Smartphone,
   Sun,
   Trash2,
 } from 'lucide-react';
@@ -22,7 +20,6 @@ import {
   updateUserSettings,
 } from '../lib/zynkoApi';
 import {
-  ANDROID_APK_URL,
   LikedPostDoc,
   PostVisibility,
   PublicProfile,
@@ -114,30 +111,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     <div className="space-y-4">
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-5 space-y-4">
         <h1 className="font-display font-bold text-xl">Settings &amp; Activity</h1>
-
-        {/* Android App Download Card */}
-        <div className="p-4 rounded-2xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 text-white flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
-              <Smartphone className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="font-semibold text-sm">Zynko for Android</div>
-              <div className="text-xs text-white/80">
-                Get the native Android APK synced with your live account.
-              </div>
-            </div>
-          </div>
-          <a
-            href={ANDROID_APK_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-white text-indigo-700 font-semibold text-xs flex items-center gap-1.5 hover:bg-white/90 transition-colors"
-          >
-            <Download className="w-4 h-4" />
-            Download Zynko Android App (APK)
-          </a>
-        </div>
 
         {/* Account & Privacy Settings */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
