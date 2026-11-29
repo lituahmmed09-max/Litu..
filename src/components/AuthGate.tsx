@@ -1,11 +1,21 @@
 import React, { useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
-import { ArrowRight, Globe, MessageCircle, ShieldCheck, Users } from 'lucide-react';
+import {
+  ArrowRight,
+  Globe,
+  Headphones,
+  MessageCircle,
+  ShieldCheck,
+  Sparkles,
+  Users,
+} from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
+import { CustomerServiceModal } from './CustomerServiceModal';
 
 export const AuthGate: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [supportOpen, setSupportOpen] = useState(false);
 
   const handleGoogleSignIn = async () => {
     setLoading(true);
@@ -27,57 +37,63 @@ export const AuthGate: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 flex flex-col justify-between">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/40 to-blue-50/60 dark:from-zinc-950 dark:via-indigo-950/20 dark:to-zinc-950 flex flex-col justify-between">
       <header className="w-full max-w-6xl mx-auto px-6 py-5 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-blue-600 text-white font-display font-bold text-lg flex items-center justify-center">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-600 via-indigo-600 to-blue-600 text-white font-display font-bold text-lg flex items-center justify-center shadow-sm">
             Z
           </div>
           <span className="font-display font-bold text-xl tracking-tight text-zinc-900 dark:text-zinc-50">
             Zynko
           </span>
         </div>
-        <span className="text-xs text-zinc-500 dark:text-zinc-400">
-          Web &amp; Android Live Sync
-        </span>
+
+        <button
+          type="button"
+          onClick={() => setSupportOpen(true)}
+          className="min-h-[40px] px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-900/80 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-white dark:hover:bg-zinc-900 flex items-center gap-1.5 cursor-pointer"
+        >
+          <Headphones className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+          Customer Service
+        </button>
       </header>
 
       <main className="flex-1 flex items-center justify-center px-4 py-8">
         <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
           <div className="lg:col-span-7 space-y-6">
             <h1 className="font-display font-bold text-4xl sm:text-5xl tracking-tight text-zinc-900 dark:text-zinc-50 leading-[1.1] [text-wrap:balance]">
-              Your social circle, synced across browser and Android.
+              Connect, share stories, and message in real time across web &amp; Android.
             </h1>
             <p className="text-base sm:text-lg text-zinc-600 dark:text-zinc-400 max-w-xl leading-relaxed">
-              Share photos and short videos, connect with friends, and chat in real time on the live Zynko network directly from Chrome or Safari.
+              Experience the full Zynko network in Chrome or Safari—unlimited photo collages, 24h music stories, group chats, and instant sync with your Android app.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
-              <div className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 space-y-1.5">
-                <Globe className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              <div className="p-4 rounded-2xl bg-white/90 dark:bg-zinc-900/90 border border-zinc-200/80 dark:border-zinc-800/80 space-y-1.5">
+                <Globe className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                 <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  Live Feed
+                  Collage &amp; Video Feed
                 </div>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  Featured moments, likes, threaded replies, and media.
+                  Unlimited photo collages, #hashtags, and pinned comments.
                 </p>
               </div>
-              <div className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 space-y-1.5">
-                <Users className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              <div className="p-4 rounded-2xl bg-white/90 dark:bg-zinc-900/90 border border-zinc-200/80 dark:border-zinc-800/80 space-y-1.5">
+                <Sparkles className="w-5 h-5 text-violet-600 dark:text-violet-400" />
                 <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  Friends &amp; Follow
+                  24h Stories &amp; Music
                 </div>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  Manage friend requests, followers, and privacy controls.
+                  Text, video, and collage stories with music &amp; reactions.
                 </p>
               </div>
-              <div className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 space-y-1.5">
+              <div className="p-4 rounded-2xl bg-white/90 dark:bg-zinc-900/90 border border-zinc-200/80 dark:border-zinc-800/80 space-y-1.5">
                 <MessageCircle className="w-5 h-5 text-blue-600 dark:text-blue-400" />
                 <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  Messenger
+                  Messenger &amp; Groups
                 </div>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  Instant 1-on-1 conversations with media attachments.
+                  1-to-1 chats, group rooms, voice notes, and stickers.
                 </p>
               </div>
             </div>
@@ -90,7 +106,7 @@ export const AuthGate: React.FC = () => {
                   Sign in to Zynko
                 </h2>
                 <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                  Use your Google account to access your profile, feed, and messages.
+                  Continue with your Google account to sync your profile, stories, and messages.
                 </p>
               </div>
 
@@ -104,7 +120,7 @@ export const AuthGate: React.FC = () => {
                 type="button"
                 onClick={handleGoogleSignIn}
                 disabled={loading}
-                className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] disabled:opacity-60 text-white font-medium text-sm flex items-center justify-center gap-3 transition-all cursor-pointer"
+                className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:opacity-95 active:scale-[0.99] disabled:opacity-60 text-white font-medium text-sm flex items-center justify-center gap-3 transition-all cursor-pointer shadow-sm"
               >
                 <svg className="w-5 h-5 shrink-0 bg-white rounded-full p-0.5" viewBox="0 0 24 24">
                   <path
@@ -128,9 +144,18 @@ export const AuthGate: React.FC = () => {
                 {!loading && <ArrowRight className="w-4 h-4 ml-auto" />}
               </button>
 
-              <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-                <ShieldCheck className="w-4 h-4 text-zinc-400 shrink-0" />
-                <span>Authenticated via Firebase Auth and synced in real time.</span>
+              <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                <span className="flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-indigo-500 shrink-0" />
+                  Synced via Firebase
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSupportOpen(true)}
+                  className="text-indigo-600 dark:text-indigo-400 font-medium hover:underline cursor-pointer"
+                >
+                  Need help?
+                </button>
               </div>
             </div>
           </div>
@@ -139,8 +164,13 @@ export const AuthGate: React.FC = () => {
 
       <footer className="w-full max-w-6xl mx-auto px-6 py-4 text-xs text-zinc-400 dark:text-zinc-600 flex items-center justify-between">
         <span>Zynko Social</span>
-        <span>Works on Chrome, Safari &amp; Android</span>
+        <span className="flex items-center gap-1.5">
+          <Users className="w-3.5 h-3.5" />
+          Chrome, Safari &amp; Android
+        </span>
       </footer>
+
+      {supportOpen && <CustomerServiceModal onClose={() => setSupportOpen(false)} />}
     </div>
   );
 };

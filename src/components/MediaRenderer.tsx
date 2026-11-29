@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Film, ImageOff } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Film, ImageOff, X } from 'lucide-react';
 import { getMediaById } from '../lib/mediaCache';
 import { MediaDoc } from '../types/zynko';
 
@@ -9,9 +9,10 @@ interface MediaRendererProps {
   alt?: string;
   className?: string;
   onImageClick?: (src: string) => void;
+  onVideoPlay?: () => void;
 }
 
-function buildDataUri(mimeType: string, dataBase64: string): string {
+export function buildDataUri(mimeType: string, dataBase64: string): string {
   if (!dataBase64) return '';
   if (dataBase64.startsWith('data:')) return dataBase64;
   return `data:${mimeType};base64,${dataBase64}`;
@@ -23,6 +24,7 @@ export const MediaRenderer: React.FC<MediaRendererProps> = ({
   alt = 'Post media',
   className = '',
   onImageClick,
+  onVideoPlay,
 }) => {
   const [media, setMedia] = useState<MediaDoc | null>(null);
   const [loading, setLoading] = useState<boolean>(Boolean(mediaId));
@@ -84,6 +86,7 @@ export const MediaRenderer: React.FC<MediaRendererProps> = ({
         controls
         playsInline
         preload="metadata"
+        onPlay={() => onVideoPlay?.()}
         className={`w-full max-h-[520px] rounded-xl bg-black object-contain ${className}`}
       />
     );
@@ -91,8 +94,8 @@ export const MediaRenderer: React.FC<MediaRendererProps> = ({
 
   if (media.mimeType?.startsWith('audio/') || mimeTypeHint?.startsWith('audio/')) {
     return (
-      <div className="p-3 rounded-xl bg-zinc-100 dark:bg-zinc-800">
-        <audio src={src} controls className="w-full" />
+      <div className="p-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800">
+        <audio src={src} controls className="w-full h-9" />
       </div>
     );
   }
@@ -103,7 +106,7 @@ export const MediaRenderer: React.FC<MediaRendererProps> = ({
       alt={alt}
       referrerPolicy="no-referrer"
       onClick={() => onImageClick?.(src)}
-      className={`w-full max-h-[540px] object-cover rounded-xl bg-zinc-100 dark:bg-zinc-800 ${
+      className={`w-full h-full max-h-[540px] object-cover rounded-xl bg-zinc-100 dark:bg-zinc-800 ${
         onImageClick ? 'cursor-zoom-in' : ''
       } ${className}`}
     />
@@ -155,12 +158,13 @@ export const Avatar: React.FC<AvatarProps> = ({
   }, [avatarMediaId]);
 
   const finalSrc = mediaSrc || avatarUrl || '';
-  const initials = name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() || '')
-    .join('') || 'Z';
+  const initials =
+    name
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p[0]?.toUpperCase() || '')
+      .join('') || 'Z';
 
   return (
     <div className={`relative inline-flex shrink-0 ${SIZE_CLASSES[size]} ${className}`}>
@@ -173,7 +177,7 @@ export const Avatar: React.FC<AvatarProps> = ({
           className="w-full h-full rounded-full object-cover bg-zinc-200 dark:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-700/80"
         />
       ) : (
-        <div className="w-full h-full rounded-full bg-blue-600/15 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 font-semibold flex items-center justify-center border border-blue-600/20">
+        <div className="w-full h-full rounded-full bg-gradient-to-br from-violet-600/20 to-blue-600/20 text-indigo-700 dark:text-indigo-300 font-semibold flex items-center justify-center border border-indigo-500/20">
           {initials}
         </div>
       )}
@@ -182,6 +186,91 @@ export const Avatar: React.FC<AvatarProps> = ({
           title="Online"
           className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-900"
         />
+      )}
+    </div>
+  );
+};
+
+interface FullscreenGalleryProps {
+  mediaIds: string[];
+  initialIndex: number;
+  onClose: () => void;
+}
+
+export const FullscreenGallery: React.FC<FullscreenGalleryProps> = ({
+  mediaIds,
+  initialIndex,
+  onClose,
+}) => {
+  const [index, setIndex] = useState(initialIndex);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      if (e.key === 'ArrowRight') setIndex((i) => Math.min(mediaIds.length - 1, i + 1));
+      if (e.key === 'ArrowLeft') setIndex((i) => Math.max(0, i - 1));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mediaIds.length, onClose]);
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/92 flex items-center justify-center p-4"
+    >
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Close gallery"
+        className="absolute top-4 right-4 min-h-[44px] min-w-[44px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center z-10 cursor-pointer"
+      >
+        <X className="w-6 h-6" />
+      </button>
+
+      {mediaIds.length > 1 && (
+        <div className="absolute top-5 left-1/2 -translate-x-1/2 text-xs font-medium text-white/80 tabular-nums">
+          {index + 1} / {mediaIds.length}
+        </div>
+      )}
+
+      {index > 0 && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setIndex((i) => i - 1);
+          }}
+          aria-label="Previous photo"
+          className="absolute left-3 sm:left-6 min-h-[44px] min-w-[44px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center z-10 cursor-pointer"
+        >
+          <ChevronLeft className="w-6 h-6" />
+        </button>
+      )}
+
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="max-w-4xl max-h-[85vh] w-full flex items-center justify-center"
+      >
+        <MediaRenderer
+          mediaId={mediaIds[index]}
+          mimeTypeHint="image/jpeg"
+          className="!max-h-[84vh] !w-auto !object-contain"
+        />
+      </div>
+
+      {index < mediaIds.length - 1 && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setIndex((i) => i + 1);
+          }}
+          aria-label="Next photo"
+          className="absolute right-3 sm:right-6 min-h-[44px] min-w-[44px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center z-10 cursor-pointer"
+        >
+          <ChevronRight className="w-6 h-6" />
+        </button>
       )}
     </div>
   );

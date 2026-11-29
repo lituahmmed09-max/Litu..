@@ -2,7 +2,7 @@
   "entities": {
     "User": {
       "title": "User",
-      "description": "Private user account preferences, device metadata, and moderation status.",
+      "description": "Private user account preferences, device metadata, comment limits, and moderation status.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "maxLength": 128 },
@@ -13,6 +13,12 @@
         "whoCanSendRequests": { "type": "string", "enum": ["EVERYONE", "FRIENDS_OF_FRIENDS", "NOBODY"] },
         "defaultPostVisibility": { "type": "string", "enum": ["PUBLIC", "FRIENDS", "ONLY_ME"] },
         "accountStatus": { "type": "string", "enum": ["ACTIVE", "LOCKED", "BANNED", "REMOVED"] },
+        "profileLocked": { "type": "boolean" },
+        "enforceNameCooldown": { "type": "boolean" },
+        "lastNameChangedAt": { "type": "number" },
+        "commentLimitUntil": { "type": "number" },
+        "commentLimitPermanent": { "type": "boolean" },
+        "commentLimitNote": { "type": "string", "maxLength": 500 },
         "deviceId": { "type": "string", "maxLength": 128 },
         "deviceModel": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string" },
@@ -22,18 +28,20 @@
     },
     "PublicProfile": {
       "title": "PublicProfile",
-      "description": "Publicly visible user profile metadata and social counters.",
+      "description": "Publicly visible user profile metadata, custom profile number, lock status, and social counters.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "maxLength": 100 },
         "username": { "type": "string", "maxLength": 40 },
         "usernameLower": { "type": "string", "maxLength": 40 },
+        "customProfileNumber": { "type": "string", "maxLength": 40 },
         "bio": { "type": "string", "maxLength": 500 },
         "location": { "type": "string", "maxLength": 120 },
         "avatarMediaId": { "type": "string", "maxLength": 128 },
         "avatarUrl": { "type": "string", "maxLength": 2048 },
         "coverMediaId": { "type": "string", "maxLength": 128 },
+        "profileLocked": { "type": "boolean" },
         "friendsCount": { "type": "number" },
         "followersCount": { "type": "number" },
         "followingCount": { "type": "number" },
@@ -47,20 +55,9 @@
       },
       "required": ["userId", "name", "username", "usernameLower"]
     },
-    "UsernameReservation": {
-      "title": "UsernameReservation",
-      "description": "Unique lowercase username reservation mapping.",
-      "type": "object",
-      "properties": {
-        "userId": { "type": "string", "maxLength": 128 },
-        "username": { "type": "string", "maxLength": 40 },
-        "createdAt": { "type": "string" }
-      },
-      "required": ["userId", "username"]
-    },
     "Post": {
       "title": "Post",
-      "description": "Social feed post with optional Base64 media references, visibility, and moderation status.",
+      "description": "Social feed post with collage/grid media, hashtags, comment toggle, and pinned comment.",
       "type": "object",
       "properties": {
         "authorId": { "type": "string", "maxLength": 128 },
@@ -69,8 +66,13 @@
         "authorAvatarUrl": { "type": "string", "maxLength": 2048 },
         "authorAvatarMediaId": { "type": "string", "maxLength": 128 },
         "caption": { "type": "string", "maxLength": 5000 },
+        "sharedCaption": { "type": "string", "maxLength": 2000 },
+        "hashtags": { "type": "array" },
         "mediaIds": { "type": "array" },
         "mediaTypes": { "type": "array" },
+        "mediaLayout": { "type": "string", "enum": ["COLLAGE", "GRID"] },
+        "commentsEnabled": { "type": "boolean" },
+        "pinnedCommentId": { "type": "string", "maxLength": 128 },
         "visibility": { "type": "string", "enum": ["PUBLIC", "FRIENDS", "ONLY_ME"] },
         "audienceUids": { "type": "array" },
         "likesCount": { "type": "number" },
@@ -83,156 +85,91 @@
       },
       "required": ["authorId", "visibility", "moderationStatus"]
     },
-    "Like": {
-      "title": "Like",
-      "description": "User like record on a post.",
-      "type": "object",
-      "properties": {
-        "userId": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string" }
-      },
-      "required": ["userId"]
-    },
-    "Comment": {
-      "title": "Comment",
-      "description": "Comment or threaded reply on a post.",
+    "Story": {
+      "title": "Story",
+      "description": "24-hour story supporting text, photo, video, collage/grid photos, music, and draggable text.",
       "type": "object",
       "properties": {
         "authorId": { "type": "string", "maxLength": 128 },
-        "authorName": { "type": "string", "maxLength": 100 },
-        "authorUsername": { "type": "string", "maxLength": 40 },
-        "authorAvatarUrl": { "type": "string", "maxLength": 2048 },
-        "authorAvatarMediaId": { "type": "string", "maxLength": 128 },
-        "text": { "type": "string", "maxLength": 2000 },
-        "replyToCommentId": { "type": "string", "maxLength": 128 },
-        "replyToAuthorName": { "type": "string", "maxLength": 100 },
+        "type": { "type": "string", "enum": ["TEXT", "PHOTO", "VIDEO", "COLLAGE"] },
+        "layout": { "type": "string", "enum": ["COLLAGE", "GRID"] },
+        "mediaIds": { "type": "array" },
+        "mediaTypes": { "type": "array" },
+        "caption": { "type": "string", "maxLength": 1000 },
+        "musicTitle": { "type": "string", "maxLength": 200 },
+        "musicMediaId": { "type": "string", "maxLength": 128 },
+        "moderationStatus": { "type": "string", "enum": ["ACTIVE", "REMOVED"] },
+        "expiresAt": { "type": "number" },
         "createdAt": { "type": "string" }
       },
-      "required": ["authorId", "text"]
+      "required": ["authorId", "type"]
     },
-    "FriendRequest": {
-      "title": "FriendRequest",
-      "description": "Pending or resolved friend request between two users.",
+    "Group": {
+      "title": "Group",
+      "description": "Group chat room.",
       "type": "object",
       "properties": {
-        "fromUid": { "type": "string", "maxLength": 128 },
-        "toUid": { "type": "string", "maxLength": 128 },
-        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED"] },
-        "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" }
-      },
-      "required": ["fromUid", "toUid", "status"]
-    },
-    "Friendship": {
-      "title": "Friendship",
-      "description": "Mutual friendship edge between two users.",
-      "type": "object",
-      "properties": {
-        "userIds": { "type": "array" },
-        "uid1": { "type": "string", "maxLength": 128 },
-        "uid2": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string" }
-      },
-      "required": ["userIds"]
-    },
-    "Follow": {
-      "title": "Follow",
-      "description": "One-way follow relationship.",
-      "type": "object",
-      "properties": {
-        "followerId": { "type": "string", "maxLength": 128 },
-        "followingId": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string" }
-      },
-      "required": ["followerId", "followingId"]
-    },
-    "Notification": {
-      "title": "Notification",
-      "description": "User activity notification.",
-      "type": "object",
-      "properties": {
-        "recipientId": { "type": "string", "maxLength": 128 },
-        "actorId": { "type": "string", "maxLength": 128 },
-        "actorName": { "type": "string", "maxLength": 100 },
-        "actorAvatarUrl": { "type": "string", "maxLength": 2048 },
-        "type": { "type": "string", "maxLength": 40 },
-        "postId": { "type": "string", "maxLength": 128 },
-        "message": { "type": "string", "maxLength": 500 },
-        "read": { "type": "boolean" },
-        "createdAt": { "type": "string" }
-      },
-      "required": ["recipientId", "actorId", "type"]
-    },
-    "Report": {
-      "title": "Report",
-      "description": "User-submitted moderation report.",
-      "type": "object",
-      "properties": {
-        "reporterId": { "type": "string", "maxLength": 128 },
-        "targetType": { "type": "string", "enum": ["POST", "USER"] },
-        "targetId": { "type": "string", "maxLength": 128 },
-        "reason": { "type": "string", "maxLength": 200 },
-        "details": { "type": "string", "maxLength": 1000 },
-        "status": { "type": "string", "enum": ["PENDING", "RESOLVED"] },
-        "createdAt": { "type": "string" }
-      },
-      "required": ["reporterId", "targetType", "targetId", "reason"]
-    },
-    "Conversation": {
-      "title": "Conversation",
-      "description": "Direct messaging thread between two users.",
-      "type": "object",
-      "properties": {
-        "participantIds": { "type": "array" },
+        "name": { "type": "string", "maxLength": 120 },
+        "memberIds": { "type": "array" },
+        "adminIds": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 128 },
         "lastMessage": { "type": "string", "maxLength": 2000 },
-        "lastSenderId": { "type": "string", "maxLength": 128 },
-        "lastMessageAt": { "type": "string" },
-        "updatedAt": { "type": "string" },
         "createdAt": { "type": "string" }
       },
-      "required": ["participantIds"]
+      "required": ["name", "memberIds", "createdBy"]
     },
-    "Message": {
-      "title": "Message",
-      "description": "Individual chat message inside a conversation.",
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Customer service support ticket accessible before and after sign-in.",
       "type": "object",
       "properties": {
-        "conversationId": { "type": "string", "maxLength": 260 },
-        "senderId": { "type": "string", "maxLength": 128 },
-        "text": { "type": "string", "maxLength": 4000 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "name": { "type": "string", "maxLength": 120 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 4000 },
+        "attachmentMediaIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["OPEN", "IN_PROGRESS", "RESOLVED"] },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["subject", "message", "status"]
+    },
+    "Appeal": {
+      "title": "Appeal",
+      "description": "User appeal against lock, ban, or comment limit.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "reason": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["userId", "reason", "status"]
+    },
+    "StoryMusic": {
+      "title": "StoryMusic",
+      "description": "Owner-managed background audio tracks for stories.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 120 },
+        "artist": { "type": "string", "maxLength": 120 },
         "mediaId": { "type": "string", "maxLength": 128 },
-        "mediaType": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string" }
       },
-      "required": ["senderId"]
-    },
-    "Media": {
-      "title": "Media",
-      "description": "Base64-encoded image, video, or audio asset stored in Firestore.",
-      "type": "object",
-      "properties": {
-        "ownerId": { "type": "string", "maxLength": 128 },
-        "mimeType": { "type": "string", "enum": ["image/jpeg", "video/mp4", "audio/mp4"] },
-        "dataBase64": { "type": "string" },
-        "createdAt": { "type": "string" }
-      },
-      "required": ["ownerId", "mimeType", "dataBase64"]
+      "required": ["title"]
     }
   },
   "firestore": {
     "/users/{uid}": { "schema": { "$ref": "#/entities/User" }, "description": "User account records" },
+    "/users/{uid}/watchHistory/{postId}": { "schema": "object", "description": "Video watch history" },
+    "/users/{uid}/likedPosts/{postId}": { "schema": "object", "description": "Liked posts index" },
     "/public_profiles/{uid}": { "schema": { "$ref": "#/entities/PublicProfile" }, "description": "Public social profiles" },
-    "/usernames/{usernameLower}": { "schema": { "$ref": "#/entities/UsernameReservation" }, "description": "Unique username index" },
     "/posts/{postId}": { "schema": { "$ref": "#/entities/Post" }, "description": "Social posts" },
-    "/posts/{postId}/likes/{uid}": { "schema": { "$ref": "#/entities/Like" }, "description": "Post likes" },
-    "/posts/{postId}/comments/{commentId}": { "schema": { "$ref": "#/entities/Comment" }, "description": "Post comments and replies" },
-    "/friendRequests/{requestId}": { "schema": { "$ref": "#/entities/FriendRequest" }, "description": "Friend requests" },
-    "/friendships/{friendshipId}": { "schema": { "$ref": "#/entities/Friendship" }, "description": "Friendships" },
-    "/follows/{followId}": { "schema": { "$ref": "#/entities/Follow" }, "description": "Follow relationships" },
-    "/notifications/{id}": { "schema": { "$ref": "#/entities/Notification" }, "description": "User notifications" },
-    "/reports/{id}": { "schema": { "$ref": "#/entities/Report" }, "description": "Moderation reports" },
-    "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "Direct message conversations" },
-    "/conversations/{conversationId}/messages/{msgId}": { "schema": { "$ref": "#/entities/Message" }, "description": "Conversation messages" },
-    "/media/{mediaId}": { "schema": { "$ref": "#/entities/Media" }, "description": "Base64 media assets" }
+    "/stories/{storyId}": { "schema": { "$ref": "#/entities/Story" }, "description": "24h stories" },
+    "/story_music/{musicId}": { "schema": { "$ref": "#/entities/StoryMusic" }, "description": "Story music tracks" },
+    "/groups/{groupId}": { "schema": { "$ref": "#/entities/Group" }, "description": "Group chats" },
+    "/support_tickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Customer service tickets" },
+    "/appeals/{appealId}": { "schema": { "$ref": "#/entities/Appeal" }, "description": "Moderation appeals" }
   }
 }

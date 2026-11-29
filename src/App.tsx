@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   collection,
@@ -11,7 +11,9 @@ import {
 } from 'firebase/firestore';
 import {
   Bell,
+  Download,
   Film,
+  Headphones,
   Home,
   Loader2,
   LogOut,
@@ -19,8 +21,10 @@ import {
   Moon,
   Plus,
   Search,
+  Settings,
   ShieldAlert,
   ShieldBan,
+  Smartphone,
   Star,
   Sun,
   User as UserIcon,
@@ -28,44 +32,56 @@ import {
   X,
 } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
+import { CustomerServiceModal } from './components/CustomerServiceModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FriendsView } from './components/FriendsView';
-import { Avatar } from './components/MediaRenderer';
+import { GlobalSearchView, SearchTab } from './components/GlobalSearchView';
+import { Avatar, FullscreenGallery } from './components/MediaRenderer';
 import { MessengerView } from './components/MessengerView';
 import { NotificationsView } from './components/NotificationsView';
 import { PostCard } from './components/PostCard';
 import { PostComposer } from './components/PostComposer';
 import { ProfileSetupModal } from './components/ProfileSetupModal';
 import { ProfileView } from './components/ProfileView';
+import { SettingsView } from './components/SettingsView';
 import { StealthOwnerConsole } from './components/StealthOwnerConsole';
+import { StoriesBar } from './components/StoriesBar';
 import { auth, db, handleFirestoreError, OperationType, testConnection } from './lib/firebase';
-import { isStealthOwner, toMillis } from './lib/utils';
+import { isStealthOwner, parseInitialRoute, toMillis } from './lib/utils';
 import {
   acceptFriendRequest,
   ensureUserDoc,
   setPresenceOffline,
+  submitAppeal,
   updateUserSettings,
 } from './lib/zynkoApi';
 import {
+  ANDROID_APK_URL,
   ConversationDoc,
   FollowDoc,
   FriendRequestDoc,
   FriendshipDoc,
+  GroupDoc,
   NotificationDoc,
   PostDoc,
   PublicProfile,
+  StoryDoc,
+  StoryMusicDoc,
   UserDoc,
 } from './types/zynko';
 
 type NavView =
   | 'feed'
+  | 'videos'
+  | 'search'
   | 'friends'
   | 'messenger'
   | 'notifications'
+  | 'settings'
   | 'profile'
   | 'owner';
 
-type FeedFilter = 'all' | 'featured' | 'friends' | 'videos';
+type FeedFilter = 'all' | 'featured' | 'friends';
 
 function ZynkoApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -78,6 +94,9 @@ function ZynkoApp() {
 
   const [profiles, setProfiles] = useState<PublicProfile[]>([]);
   const [posts, setPosts] = useState<PostDoc[]>([]);
+  const [stories, setStories] = useState<StoryDoc[]>([]);
+  const [storyMusic, setStoryMusic] = useState<StoryMusicDoc[]>([]);
+  const [groups, setGroups] = useState<GroupDoc[]>([]);
   const [incomingReqs, setIncomingReqs] = useState<FriendRequestDoc[]>([]);
   const [outgoingReqs, setOutgoingReqs] = useState<FriendRequestDoc[]>([]);
   const [friendships, setFriendships] = useState<FriendshipDoc[]>([]);
@@ -90,13 +109,26 @@ function ZynkoApp() {
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('all');
   const [viewedProfileUid, setViewedProfileUid] = useState<string | null>(null);
   const [chatTargetUid, setChatTargetUid] = useState<string | null>(null);
+  const [chatGroupId, setChatGroupId] = useState<string | null>(null);
   const [highlightedPostId, setHighlightedPostId] = useState<string | null>(null);
 
   const [globalSearch, setGlobalSearch] = useState('');
-  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [searchTab, setSearchTab] = useState<SearchTab>('posts');
   const [mobileComposerOpen, setMobileComposerOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [galleryState, setGalleryState] = useState<{
+    mediaIds: string[];
+    index: number;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [apkBannerDismissed, setApkBannerDismissed] = useState(false);
+
+  // Appeal state on locked/banned screen
+  const [bannedAppealText, setBannedAppealText] = useState('');
+  const [bannedAppealSent, setBannedAppealSent] = useState(false);
+
+  const initialRouteResolvedRef = useRef(false);
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -142,6 +174,7 @@ function ZynkoApp() {
         setMyProfile(null);
         setProfileChecked(false);
         setNav('feed');
+        initialRouteResolvedRef.current = false;
       }
     });
     return () => unsub();
@@ -218,7 +251,7 @@ function ZynkoApp() {
     );
 
     const unsubPosts = onSnapshot(
-      query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(100)),
+      query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(120)),
       (snap) => {
         const list: PostDoc[] = snap.docs.map((d) => ({
           id: d.id,
@@ -229,6 +262,52 @@ function ZynkoApp() {
       (err) => {
         handleFirestoreError(err, OperationType.LIST, 'posts', true);
       }
+    );
+
+    const unsubStories = onSnapshot(
+      query(collection(db, 'stories'), limit(120)),
+      (snap) => {
+        const list: StoryDoc[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<StoryDoc, 'id'>),
+        }));
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setStories(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'stories', true);
+      }
+    );
+
+    const unsubStoryMusic = onSnapshot(
+      query(collection(db, 'story_music'), limit(80)),
+      (snap) => {
+        const list: StoryMusicDoc[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<StoryMusicDoc, 'id'>),
+        }));
+        setStoryMusic(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'story_music', true);
+      }
+    );
+
+    const unsubGroups = onSnapshot(
+      query(collection(db, 'groups'), where('memberIds', 'array-contains', uid)),
+      (snap) => {
+        const list: GroupDoc[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<GroupDoc, 'id'>),
+        }));
+        list.sort(
+          (a, b) =>
+            toMillis(b.lastMessageAt || b.updatedAt || b.createdAt) -
+            toMillis(a.lastMessageAt || a.updatedAt || a.createdAt)
+        );
+        setGroups(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'groups', true)
     );
 
     const unsubIncomingReq = onSnapshot(
@@ -347,6 +426,9 @@ function ZynkoApp() {
       unsubMyProfile();
       unsubProfiles();
       unsubPosts();
+      unsubStories();
+      unsubStoryMusic();
+      unsubGroups();
       unsubIncomingReq();
       unsubOutgoingReq();
       unsubFriendships();
@@ -357,6 +439,42 @@ function ZynkoApp() {
       unsubConversations();
     };
   }, [firebaseUser]);
+
+  // Resolve initial deep link (?post=<id> or /<username> or /<customProfileNumber>) once data loads
+  useEffect(() => {
+    if (!firebaseUser || initialRouteResolvedRef.current) return;
+    if (profiles.length === 0 && posts.length === 0) return;
+
+    const route = parseInitialRoute();
+    if (route.postId && posts.some((p) => p.id === route.postId)) {
+      setHighlightedPostId(route.postId);
+      setNav('feed');
+      initialRouteResolvedRef.current = true;
+      return;
+    }
+
+    if (route.profileIdentifier) {
+      const targetLower = route.profileIdentifier.toLowerCase();
+      const matched = profiles.find(
+        (p) =>
+          p.usernameLower === targetLower ||
+          p.username.toLowerCase() === targetLower ||
+          (p.customProfileNumber &&
+            p.customProfileNumber.toLowerCase() === targetLower) ||
+          p.userId === route.profileIdentifier
+      );
+      if (matched) {
+        setViewedProfileUid(matched.userId);
+        setNav('profile');
+        initialRouteResolvedRef.current = true;
+        return;
+      }
+    }
+
+    if (profiles.length > 0) {
+      initialRouteResolvedRef.current = true;
+    }
+  }, [firebaseUser, profiles, posts]);
 
   const profilesMap = useMemo(() => {
     const map = new Map<string, PublicProfile>();
@@ -388,22 +506,27 @@ function ZynkoApp() {
 
   const blockedIds = userDoc?.blockedUserIds || [];
 
-  // Visible posts sorted with featured posts first, then newest
-  const visibleFeedPosts = useMemo(() => {
+  // All posts visible to current user (enforces moderation, block list, lock profile & post visibility)
+  const accessiblePosts = useMemo(() => {
     if (!firebaseUser) return [];
     const uid = firebaseUser.uid;
-    const q = globalSearch.trim().toLowerCase();
 
-    const filtered = posts.filter((post) => {
+    return posts.filter((post) => {
       if (post.moderationStatus === 'REMOVED') return false;
       if (blockedIds.includes(post.authorId)) return false;
 
       const authorProf = profilesMap.get(post.authorId);
-      if (authorProf?.accountStatus === 'BANNED' || authorProf?.accountStatus === 'REMOVED') {
+      if (
+        authorProf?.accountStatus === 'BANNED' ||
+        authorProf?.accountStatus === 'REMOVED'
+      ) {
         return false;
       }
 
       if (post.authorId !== uid) {
+        if (authorProf?.profileLocked && !friendIds.includes(post.authorId)) {
+          return false;
+        }
         if (post.visibility === 'ONLY_ME') return false;
         if (post.visibility === 'FRIENDS') {
           const isFriend = friendIds.includes(post.authorId);
@@ -411,26 +534,27 @@ function ZynkoApp() {
           if (!isFriend && !inAudience) return false;
         }
       }
+      return true;
+    });
+  }, [posts, firebaseUser, blockedIds, profilesMap, friendIds]);
 
+  // Visible posts sorted with featured posts first, then newest
+  const visibleFeedPosts = useMemo(() => {
+    if (!firebaseUser) return [];
+    const uid = firebaseUser.uid;
+
+    const filtered = accessiblePosts.filter((post) => {
       if (highlightedPostId) {
         return post.id === highlightedPostId;
       }
-
       if (feedFilter === 'featured' && !post.featured) return false;
-      if (feedFilter === 'friends' && !friendIds.includes(post.authorId) && post.authorId !== uid) {
+      if (
+        feedFilter === 'friends' &&
+        !friendIds.includes(post.authorId) &&
+        post.authorId !== uid
+      ) {
         return false;
       }
-      if (feedFilter === 'videos' && !post.mediaTypes?.some((t) => t.startsWith('video'))) {
-        return false;
-      }
-
-      if (q) {
-        const matchCaption = post.caption?.toLowerCase().includes(q);
-        const matchAuthor = post.authorName?.toLowerCase().includes(q);
-        const matchUser = post.authorUsername?.toLowerCase().includes(q);
-        if (!matchCaption && !matchAuthor && !matchUser) return false;
-      }
-
       return true;
     });
 
@@ -441,33 +565,13 @@ function ZynkoApp() {
     });
 
     return filtered;
-  }, [
-    posts,
-    firebaseUser,
-    blockedIds,
-    profilesMap,
-    friendIds,
-    feedFilter,
-    globalSearch,
-    highlightedPostId,
-  ]);
+  }, [accessiblePosts, firebaseUser, friendIds, feedFilter, highlightedPostId]);
 
-  const searchMatchingProfiles = useMemo(() => {
-    const q = globalSearch.trim().toLowerCase();
-    if (!q) return [];
-    return profiles
-      .filter(
-        (p) =>
-          p.accountStatus !== 'BANNED' &&
-          p.accountStatus !== 'REMOVED' &&
-          !blockedIds.includes(p.userId) &&
-          (p.name.toLowerCase().includes(q) ||
-            p.username.toLowerCase().includes(q) ||
-            (p.bio || '').toLowerCase().includes(q) ||
-            (p.location || '').toLowerCase().includes(q))
-      )
-      .slice(0, 6);
-  }, [profiles, globalSearch, blockedIds]);
+  const videoPosts = useMemo(() => {
+    return accessiblePosts
+      .filter((p) => p.mediaTypes?.some((t) => t.startsWith('video')))
+      .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+  }, [accessiblePosts]);
 
   const unreadNotifsCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
@@ -493,11 +597,17 @@ function ZynkoApp() {
     setHighlightedPostId(null);
     setViewedProfileUid(uid);
     setNav('profile');
-    setMobileSearchOpen(false);
   };
 
   const startChat = (uid: string) => {
+    setChatGroupId(null);
     setChatTargetUid(uid);
+    setNav('messenger');
+  };
+
+  const openGroupChat = (groupId: string) => {
+    setChatTargetUid(null);
+    setChatGroupId(groupId);
     setNav('messenger');
   };
 
@@ -506,10 +616,20 @@ function ZynkoApp() {
     setNav('feed');
   };
 
+  const handleHashtagClick = (hashtag: string) => {
+    setGlobalSearch(hashtag);
+    setSearchTab('posts');
+    setNav('search');
+  };
+
+  const handleOpenGallery = (mediaIds: string[], index: number) => {
+    setGalleryState({ mediaIds, index });
+  };
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 flex items-center justify-center">
-        <Loader2 className="w-7 h-7 animate-spin text-blue-600" />
+        <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
       </div>
     );
   }
@@ -534,16 +654,73 @@ function ZynkoApp() {
             Account {userDoc.accountStatus.toLowerCase()}
           </h1>
           <p className="text-sm text-zinc-500 dark:text-zinc-400">
-            Your Zynko account is currently {userDoc.accountStatus.toLowerCase()} by moderation. Contact support if you believe this is a mistake.
+            Your Zynko account is currently {userDoc.accountStatus.toLowerCase()} by moderation. You can submit an appeal or contact Customer Service.
           </p>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-sm font-medium cursor-pointer"
-          >
-            Sign Out
-          </button>
+
+          {!bannedAppealSent ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!bannedAppealText.trim()) return;
+                await submitAppeal({
+                  userId: firebaseUser.uid,
+                  email: firebaseUser.email || '',
+                  userName: myProfile?.name || firebaseUser.displayName || 'Zynko User',
+                  type: 'ACCOUNT_STATUS',
+                  reason: bannedAppealText,
+                });
+                setBannedAppealSent(true);
+              }}
+              className="space-y-2 text-left"
+            >
+              <textarea
+                rows={3}
+                value={bannedAppealText}
+                onChange={(e) => setBannedAppealText(e.target.value)}
+                placeholder="Explain why your account should be reviewed..."
+                className="w-full px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-xs"
+              />
+              <button
+                type="submit"
+                className="w-full min-h-[42px] rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 text-white text-xs font-semibold cursor-pointer"
+              >
+                Submit Appeal
+              </button>
+            </form>
+          ) : (
+            <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
+              Appeal submitted to Owner moderation.
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setSupportOpen(true)}
+              className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Headphones className="w-4 h-4 text-indigo-600" />
+              Customer Service
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
         </div>
+
+        {supportOpen && (
+          <CustomerServiceModal
+            uid={firebaseUser.uid}
+            userEmail={firebaseUser.email || ''}
+            userName={myProfile?.name || firebaseUser.displayName || 'Zynko User'}
+            onClose={() => setSupportOpen(false)}
+            onImageClick={setLightboxSrc}
+          />
+        )}
       </div>
     );
   }
@@ -565,7 +742,7 @@ function ZynkoApp() {
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 pb-20 lg:pb-6">
       {/* Mobile Top Header (compact <= 56px) */}
-      <header className="lg:hidden sticky top-0 z-30 h-14 bg-white/90 dark:bg-zinc-900/90 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800/80 px-4 flex items-center justify-between gap-3">
+      <header className="lg:hidden sticky top-0 z-30 h-14 bg-white/90 dark:bg-zinc-900/90 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800/80 px-3 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => {
@@ -574,7 +751,7 @@ function ZynkoApp() {
           }}
           className="flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <div className="w-8 h-8 rounded-xl bg-blue-600 text-white font-display font-bold text-base flex items-center justify-center">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-violet-600 via-indigo-600 to-blue-600 text-white font-display font-bold text-base flex items-center justify-center shadow-sm">
             Z
           </div>
           <span className="font-display font-bold text-lg tracking-tight">
@@ -582,23 +759,44 @@ function ZynkoApp() {
           </span>
         </button>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
-            onClick={() => setMobileSearchOpen((v) => !v)}
-            aria-label="Search"
-            className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            onClick={() => setNav('search')}
+            aria-label="Global Search"
+            className={`min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center ${
+              nav === 'search'
+                ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40'
+                : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+            }`}
           >
             <Search className="w-5 h-5" />
           </button>
 
           <button
             type="button"
-            onClick={handleToggleDark}
-            aria-label="Toggle theme"
-            className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            onClick={() => setNav('videos')}
+            aria-label="Videos"
+            className={`min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center ${
+              nav === 'videos'
+                ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40'
+                : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+            }`}
           >
-            {darkMode ? <Sun className="w-5 h-5 text-amber-400" /> : <Moon className="w-5 h-5" />}
+            <Film className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setNav('settings')}
+            aria-label="Settings"
+            className={`min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center ${
+              nav === 'settings'
+                ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40'
+                : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <Settings className="w-5 h-5" />
           </button>
 
           {ownerMode && (
@@ -606,9 +804,9 @@ function ZynkoApp() {
               type="button"
               onClick={() => setNav(nav === 'owner' ? 'feed' : 'owner')}
               aria-label="Control Center"
-              className={`min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center ${
+              className={`min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center ${
                 nav === 'owner'
-                  ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                  ? 'bg-gradient-to-br from-violet-600 to-blue-600 text-white'
                   : 'text-zinc-600 dark:text-zinc-300'
               }`}
             >
@@ -620,7 +818,7 @@ function ZynkoApp() {
             type="button"
             onClick={() => openProfile(firebaseUser.uid)}
             aria-label="My Profile"
-            className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center"
+            className="min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center"
           >
             <Avatar
               name={myProfile?.name || firebaseUser.displayName || 'User'}
@@ -632,62 +830,11 @@ function ZynkoApp() {
         </div>
       </header>
 
-      {/* Mobile Expandable Search */}
-      {mobileSearchOpen && (
-        <div className="lg:hidden sticky top-14 z-20 bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 p-3 space-y-2">
-          <div className="relative">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              autoFocus
-              value={globalSearch}
-              onChange={(e) => setGlobalSearch(e.target.value)}
-              placeholder="Search people and posts..."
-              className="w-full min-h-[42px] pl-10 pr-9 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm focus:outline-none"
-            />
-            {globalSearch && (
-              <button
-                type="button"
-                onClick={() => setGlobalSearch('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-          {searchMatchingProfiles.length > 0 && (
-            <div className="space-y-1 pt-1">
-              {searchMatchingProfiles.map((p) => (
-                <button
-                  key={p.userId}
-                  type="button"
-                  onClick={() => openProfile(p.userId)}
-                  className="w-full p-2 rounded-xl hover:bg-zinc-50 dark:hover:bg-zinc-800 flex items-center gap-2.5 text-left"
-                >
-                  <Avatar
-                    name={p.name}
-                    avatarUrl={p.avatarUrl}
-                    avatarMediaId={p.avatarMediaId}
-                    size="xs"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold truncate">{p.name}</div>
-                    <div className="text-[11px] text-zinc-500 truncate">
-                      @{p.username}
-                    </div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Main Responsive Workspace (Desktop 3-Column / Mobile Single-Column) */}
+      {/* Main Responsive Workspace */}
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:py-6 flex gap-6 items-start">
         {/* Desktop Left Navigation Rail */}
         <aside className="hidden lg:flex flex-col w-60 shrink-0 sticky top-6 h-[calc(100vh-3rem)] justify-between">
-          <div className="space-y-6">
+          <div className="space-y-4 overflow-y-auto zynko-scroll pr-1">
             <button
               type="button"
               onClick={() => {
@@ -696,7 +843,7 @@ function ZynkoApp() {
               }}
               className="flex items-center gap-2.5 px-3 py-1 cursor-pointer"
             >
-              <div className="w-9 h-9 rounded-xl bg-blue-600 text-white font-display font-bold text-lg flex items-center justify-center">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-600 via-indigo-600 to-blue-600 text-white font-display font-bold text-lg flex items-center justify-center shadow-sm">
                 Z
               </div>
               <span className="font-display font-bold text-xl tracking-tight">
@@ -708,6 +855,8 @@ function ZynkoApp() {
               {(
                 [
                   { id: 'feed', label: 'Home Feed', icon: Home, badge: 0 },
+                  { id: 'videos', label: 'Videos', icon: Film, badge: 0 },
+                  { id: 'search', label: 'Search', icon: Search, badge: 0 },
                   {
                     id: 'friends',
                     label: 'Friends',
@@ -722,6 +871,7 @@ function ZynkoApp() {
                     badge: unreadNotifsCount,
                   },
                   { id: 'profile', label: 'Profile', icon: UserIcon, badge: 0 },
+                  { id: 'settings', label: 'Settings', icon: Settings, badge: 0 },
                 ] as const
               ).map((item) => {
                 const Icon = item.icon;
@@ -741,9 +891,9 @@ function ZynkoApp() {
                       }
                       setNav(item.id);
                     }}
-                    className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-medium flex items-center justify-between transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-medium flex items-center justify-between transition-colors cursor-pointer whitespace-nowrap ${
                       active
-                        ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 font-semibold'
+                        ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 font-semibold'
                         : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-zinc-100'
                     }`}
                   >
@@ -752,7 +902,7 @@ function ZynkoApp() {
                       {item.label}
                     </span>
                     {item.badge > 0 && (
-                      <span className="text-xs font-semibold tabular-nums text-blue-600 dark:text-blue-400">
+                      <span className="text-xs font-semibold tabular-nums text-indigo-600 dark:text-indigo-400">
                         {item.badge}
                       </span>
                     )}
@@ -764,9 +914,9 @@ function ZynkoApp() {
                 <button
                   type="button"
                   onClick={() => setNav('owner')}
-                  className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-medium flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-medium flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
                     nav === 'owner'
-                      ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-semibold'
+                      ? 'bg-gradient-to-r from-violet-600 to-blue-600 text-white font-semibold'
                       : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900'
                   }`}
                 >
@@ -783,18 +933,37 @@ function ZynkoApp() {
                 setNav('feed');
                 setMobileComposerOpen(true);
               }}
-              className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:opacity-95 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-opacity cursor-pointer shadow-sm"
             >
               <Plus className="w-4 h-4" />
               New Post
             </button>
           </div>
 
-          <div className="space-y-2 pt-4 border-t border-zinc-200/80 dark:border-zinc-800/80">
+          <div className="space-y-1.5 pt-3 border-t border-zinc-200/80 dark:border-zinc-800/80">
+            <a
+              href={ANDROID_APK_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full min-h-[38px] px-3 py-2 rounded-xl text-xs font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50/80 dark:bg-indigo-950/30 hover:bg-indigo-100 dark:hover:bg-indigo-950/50 flex items-center gap-2"
+            >
+              <Smartphone className="w-4 h-4 shrink-0" />
+              Download Android App
+            </a>
+
+            <button
+              type="button"
+              onClick={() => setSupportOpen(true)}
+              className="w-full min-h-[38px] px-3 py-2 rounded-xl text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-2 cursor-pointer"
+            >
+              <Headphones className="w-4 h-4" />
+              Customer Service
+            </button>
+
             <button
               type="button"
               onClick={handleToggleDark}
-              className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-2.5 cursor-pointer"
+              className="w-full min-h-[38px] px-3 py-2 rounded-xl text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-2 cursor-pointer"
             >
               {darkMode ? (
                 <Sun className="w-4 h-4 text-amber-400" />
@@ -843,21 +1012,74 @@ function ZynkoApp() {
             nav === 'messenger' || nav === 'owner' ? 'max-w-5xl' : 'max-w-2xl'
           }`}
         >
+          {/* Post-login Android APK Download Banner */}
+          {!apkBannerDismissed && nav !== 'messenger' && nav !== 'owner' && (
+            <div className="mb-4 rounded-2xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 text-white p-3.5 sm:px-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <Smartphone className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-semibold truncate">
+                    Get Zynko on Android
+                  </div>
+                  <div className="text-[11px] text-white/85 truncate">
+                    Same account, instant stories, messenger &amp; live sync.
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={ANDROID_APK_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl bg-white text-indigo-700 text-xs font-semibold flex items-center gap-1.5 hover:bg-white/95"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Zynko Android App (APK)
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setApkBannerDismissed(true)}
+                  aria-label="Dismiss banner"
+                  className="p-1.5 rounded-lg text-white/75 hover:text-white hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {nav === 'feed' && (
             <div className="space-y-4">
               {highlightedPostId && (
-                <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 rounded-2xl px-4 py-3 flex items-center justify-between text-xs">
-                  <span className="font-medium text-blue-700 dark:text-blue-300">
+                <div className="bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 rounded-2xl px-4 py-3 flex items-center justify-between text-xs">
+                  <span className="font-medium text-indigo-700 dark:text-indigo-300">
                     Viewing selected post
                   </span>
                   <button
                     type="button"
                     onClick={() => setHighlightedPostId(null)}
-                    className="font-semibold text-blue-700 dark:text-blue-300 hover:underline cursor-pointer"
+                    className="font-semibold text-indigo-700 dark:text-indigo-300 hover:underline cursor-pointer"
                   >
                     Show all posts
                   </button>
                 </div>
+              )}
+
+              {/* 24h Stories Tray (including Collage Stories & Music) */}
+              {!highlightedPostId && (
+                <StoriesBar
+                  currentUid={firebaseUser.uid}
+                  currentProfile={myProfile}
+                  fallbackName={firebaseUser.displayName || 'Zynko User'}
+                  fallbackAvatarUrl={firebaseUser.photoURL || ''}
+                  stories={stories}
+                  storyMusic={storyMusic}
+                  blockedIds={blockedIds}
+                  onToast={showToast}
+                  onReplySent={(authorUid) => startChat(authorUid)}
+                />
               )}
 
               {/* Inline Composer on Desktop/Tablet */}
@@ -880,7 +1102,6 @@ function ZynkoApp() {
                     { id: 'all', label: 'All Posts', icon: Home },
                     { id: 'featured', label: 'Featured', icon: Star },
                     { id: 'friends', label: 'Friends', icon: Users },
-                    { id: 'videos', label: 'Videos', icon: Film },
                   ] as const
                 ).map((item) => {
                   const Icon = item.icon;
@@ -894,7 +1115,7 @@ function ZynkoApp() {
                       }}
                       className={`flex-1 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                         feedFilter === item.id
-                          ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 shadow-sm'
+                          ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 shadow-sm'
                           : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                       }`}
                     >
@@ -903,40 +1124,15 @@ function ZynkoApp() {
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => setNav('videos')}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 cursor-pointer"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  Videos
+                </button>
               </div>
-
-              {/* Mobile Quick Search Results */}
-              {globalSearch.trim() && searchMatchingProfiles.length > 0 && (
-                <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 space-y-2.5">
-                  <div className="text-xs font-semibold text-zinc-500">
-                    Matching People
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {searchMatchingProfiles.map((p) => (
-                      <button
-                        key={p.userId}
-                        type="button"
-                        onClick={() => openProfile(p.userId)}
-                        className="p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 text-left cursor-pointer"
-                      >
-                        <Avatar
-                          name={p.name}
-                          avatarUrl={p.avatarUrl}
-                          avatarMediaId={p.avatarMediaId}
-                          online={p.online}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold truncate">{p.name}</div>
-                          <div className="text-[11px] text-zinc-500 truncate">
-                            @{p.username}
-                          </div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               {/* Posts Feed */}
               {visibleFeedPosts.length === 0 ? (
@@ -945,7 +1141,7 @@ function ZynkoApp() {
                     No posts match this view yet.
                   </p>
                   <p className="text-xs text-zinc-500">
-                    Share a photo, video, or update to get started.
+                    Share a photo collage, video, story, or update to get started.
                   </p>
                 </div>
               ) : (
@@ -956,16 +1152,90 @@ function ZynkoApp() {
                       post={post}
                       currentUid={firebaseUser.uid}
                       currentUser={firebaseUser}
+                      currentUserDoc={userDoc}
                       currentProfile={myProfile}
                       authorProfile={profilesMap.get(post.authorId)}
+                      friendIds={friendIds}
                       onOpenProfile={openProfile}
+                      onHashtagClick={handleHashtagClick}
                       onImageClick={setLightboxSrc}
+                      onOpenGallery={handleOpenGallery}
                       onToast={showToast}
                     />
                   ))}
                 </div>
               )}
             </div>
+          )}
+
+          {nav === 'videos' && (
+            <div className="space-y-4">
+              <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-600 to-blue-600 text-white flex items-center justify-center">
+                    <Film className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h1 className="font-display font-bold text-lg text-zinc-900 dark:text-zinc-50">
+                      Zynko Videos
+                    </h1>
+                    <p className="text-xs text-zinc-500">
+                      Playing a video automatically saves to your Watch History.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {videoPosts.length === 0 ? (
+                <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-10 text-center text-sm text-zinc-500">
+                  No video posts yet. Upload a video clip from the post composer!
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {videoPosts.map((post) => (
+                    <PostCard
+                      key={post.id}
+                      post={post}
+                      currentUid={firebaseUser.uid}
+                      currentUser={firebaseUser}
+                      currentUserDoc={userDoc}
+                      currentProfile={myProfile}
+                      authorProfile={profilesMap.get(post.authorId)}
+                      friendIds={friendIds}
+                      onOpenProfile={openProfile}
+                      onHashtagClick={handleHashtagClick}
+                      onImageClick={setLightboxSrc}
+                      onOpenGallery={handleOpenGallery}
+                      onToast={showToast}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {nav === 'search' && (
+            <GlobalSearchView
+              queryText={globalSearch}
+              onQueryChange={setGlobalSearch}
+              activeTab={searchTab}
+              onTabChange={setSearchTab}
+              profiles={profiles}
+              groups={groups}
+              posts={accessiblePosts}
+              currentUid={firebaseUser.uid}
+              currentUser={firebaseUser}
+              currentUserDoc={userDoc}
+              currentProfile={myProfile}
+              friendIds={friendIds}
+              blockedIds={blockedIds}
+              onOpenProfile={openProfile}
+              onOpenGroup={openGroupChat}
+              onHashtagClick={handleHashtagClick}
+              onImageClick={setLightboxSrc}
+              onOpenGallery={handleOpenGallery}
+              onToast={showToast}
+            />
           )}
 
           {nav === 'friends' && (
@@ -988,10 +1258,15 @@ function ZynkoApp() {
           {nav === 'messenger' && (
             <MessengerView
               currentUid={firebaseUser.uid}
-              currentName={myProfile?.name || firebaseUser.displayName || 'Zynko User'}
+              currentName={
+                myProfile?.name || firebaseUser.displayName || 'Zynko User'
+              }
               conversations={conversations}
+              groups={groups}
               profiles={profiles}
+              blockedIds={blockedIds}
               initialTargetUid={chatTargetUid}
+              initialGroupId={chatGroupId}
               onImageClick={setLightboxSrc}
             />
           )}
@@ -1001,6 +1276,20 @@ function ZynkoApp() {
               notifications={notifications}
               onOpenProfile={openProfile}
               onOpenPost={openPostFromNotif}
+            />
+          )}
+
+          {nav === 'settings' && (
+            <SettingsView
+              currentUid={firebaseUser.uid}
+              userDoc={userDoc}
+              profile={myProfile}
+              darkMode={darkMode}
+              onToggleDarkMode={handleToggleDark}
+              onOpenPost={openPostFromNotif}
+              onOpenSupport={() => setSupportOpen(true)}
+              onSignOut={handleSignOut}
+              onToast={showToast}
             />
           )}
 
@@ -1023,6 +1312,7 @@ function ZynkoApp() {
                           friendIds.includes(p.authorId)))
                   )}
                   profilesMap={profilesMap}
+                  friendIds={friendIds}
                   isFriend={friendIds.includes(activeProfileTarget.userId)}
                   isFollowing={followingIds.includes(activeProfileTarget.userId)}
                   hasOutgoingRequest={outgoingReqs.some(
@@ -1035,9 +1325,12 @@ function ZynkoApp() {
                   darkMode={darkMode}
                   onToggleDarkMode={handleToggleDark}
                   onEditProfile={() => setEditingProfile(true)}
+                  onOpenSettings={() => setNav('settings')}
                   onStartChat={startChat}
                   onOpenProfile={openProfile}
+                  onHashtagClick={handleHashtagClick}
                   onImageClick={setLightboxSrc}
+                  onOpenGallery={handleOpenGallery}
                   onSignOut={handleSignOut}
                   onToast={showToast}
                 />
@@ -1053,7 +1346,7 @@ function ZynkoApp() {
                     <button
                       type="button"
                       onClick={() => setEditingProfile(true)}
-                      className="min-h-[42px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium cursor-pointer"
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 text-white text-xs font-medium cursor-pointer"
                     >
                       Create Public Profile
                     </button>
@@ -1075,6 +1368,9 @@ function ZynkoApp() {
               currentUser={firebaseUser}
               profiles={profiles}
               posts={posts}
+              stories={stories}
+              storyMusic={storyMusic}
+              onImageClick={setLightboxSrc}
               onToast={showToast}
             />
           )}
@@ -1083,7 +1379,7 @@ function ZynkoApp() {
         {/* Desktop Right Context Rail */}
         {nav !== 'messenger' && nav !== 'owner' && (
           <aside className="hidden xl:flex flex-col w-72 shrink-0 sticky top-6 space-y-4">
-            {/* Global Search */}
+            {/* Quick Search Box */}
             <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-3">
               <div className="relative">
                 <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1092,10 +1388,13 @@ function ZynkoApp() {
                   value={globalSearch}
                   onChange={(e) => {
                     setGlobalSearch(e.target.value);
-                    if (nav !== 'feed') setNav('feed');
+                    if (nav !== 'search') setNav('search');
                   }}
-                  placeholder="Search Zynko..."
-                  className="w-full pl-9 pr-8 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800/70 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  onFocus={() => {
+                    if (nav !== 'search' && globalSearch) setNav('search');
+                  }}
+                  placeholder="Search people, groups, #tags..."
+                  className="w-full pl-9 pr-8 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-800/70 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-indigo-600"
                 />
                 {globalSearch && (
                   <button
@@ -1119,7 +1418,7 @@ function ZynkoApp() {
                   <button
                     type="button"
                     onClick={() => setNav('friends')}
-                    className="text-xs text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                   >
                     See all
                   </button>
@@ -1142,7 +1441,7 @@ function ZynkoApp() {
                             name={sender.name}
                             avatarUrl={sender.avatarUrl}
                             avatarMediaId={sender.avatarMediaId}
-                            size="sm"
+                            size="xs"
                           />
                           <div className="min-w-0">
                             <div className="text-xs font-semibold truncate">
@@ -1156,13 +1455,14 @@ function ZynkoApp() {
                         {myProfile && (
                           <button
                             type="button"
-                            onClick={() =>
-                              acceptFriendRequest({
-                                fromUid: req.fromUid,
+                            onClick={async () => {
+                              await acceptFriendRequest({
+                                fromUid: sender.userId,
                                 toProfile: myProfile,
-                              })
-                            }
-                            className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-[11px] font-medium shrink-0 cursor-pointer"
+                              });
+                              showToast(`Friends with ${sender.name}`);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-blue-600 text-white text-[11px] font-medium shrink-0 cursor-pointer"
                           >
                             Accept
                           </button>
@@ -1174,42 +1474,40 @@ function ZynkoApp() {
               </div>
             )}
 
-            {/* Online Friends */}
+            {/* Online Friends Quick Contacts */}
             <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="font-display font-semibold text-sm">Contacts</h2>
-                <span className="text-xs text-zinc-400 tabular-nums">
-                  {onlineFriends.length} online
+                <h2 className="font-display font-semibold text-sm">
+                  Active Contacts
+                </h2>
+                <span className="text-[11px] text-zinc-500 tabular-nums">
+                  {onlineFriends.length}
                 </span>
               </div>
+
               {onlineFriends.length === 0 ? (
                 <p className="text-xs text-zinc-500">
-                  No friends online right now.
+                  No friends currently active.
                 </p>
               ) : (
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   {onlineFriends.slice(0, 8).map((friend) => (
                     <button
                       key={friend.userId}
                       type="button"
                       onClick={() => startChat(friend.userId)}
-                      className="w-full p-2 rounded-xl hover:bg-zinc-50 dark:hover:bg-zinc-800/70 flex items-center gap-2.5 text-left transition-colors cursor-pointer"
+                      className="w-full p-1.5 rounded-xl hover:bg-zinc-50 dark:hover:bg-zinc-800/60 flex items-center gap-2.5 text-left cursor-pointer"
                     >
                       <Avatar
                         name={friend.name}
                         avatarUrl={friend.avatarUrl}
                         avatarMediaId={friend.avatarMediaId}
                         online={friend.online}
-                        size="sm"
+                        size="xs"
                       />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold truncate">
-                          {friend.name}
-                        </div>
-                        <div className="text-[11px] text-zinc-500 truncate">
-                          Tap to message
-                        </div>
-                      </div>
+                      <span className="text-xs font-medium truncate">
+                        {friend.name}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -1230,7 +1528,7 @@ function ZynkoApp() {
             }}
             className={`min-h-[44px] flex flex-col items-center justify-center ${
               nav === 'feed'
-                ? 'text-blue-600 dark:text-blue-400'
+                ? 'text-indigo-600 dark:text-indigo-400'
                 : 'text-zinc-500 dark:text-zinc-400'
             }`}
           >
@@ -1243,14 +1541,14 @@ function ZynkoApp() {
             onClick={() => setNav('friends')}
             className={`relative min-h-[44px] flex flex-col items-center justify-center ${
               nav === 'friends'
-                ? 'text-blue-600 dark:text-blue-400'
+                ? 'text-indigo-600 dark:text-indigo-400'
                 : 'text-zinc-500 dark:text-zinc-400'
             }`}
           >
             <Users className="w-5 h-5" />
             <span className="text-[10px] font-medium mt-1">Friends</span>
             {incomingReqs.length > 0 && (
-              <span className="absolute top-1.5 right-4 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center">
+              <span className="absolute top-1.5 right-4 min-w-[16px] h-4 px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold flex items-center justify-center">
                 {incomingReqs.length}
               </span>
             )}
@@ -1262,7 +1560,7 @@ function ZynkoApp() {
             aria-label="Create post"
             className="min-h-[44px] flex flex-col items-center justify-center"
           >
-            <div className="w-10 h-10 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-sm">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-violet-600 via-indigo-600 to-blue-600 text-white flex items-center justify-center shadow-sm">
               <Plus className="w-5 h-5" />
             </div>
           </button>
@@ -1272,7 +1570,7 @@ function ZynkoApp() {
             onClick={() => setNav('messenger')}
             className={`min-h-[44px] flex flex-col items-center justify-center ${
               nav === 'messenger'
-                ? 'text-blue-600 dark:text-blue-400'
+                ? 'text-indigo-600 dark:text-indigo-400'
                 : 'text-zinc-500 dark:text-zinc-400'
             }`}
           >
@@ -1285,7 +1583,7 @@ function ZynkoApp() {
             onClick={() => setNav('notifications')}
             className={`relative min-h-[44px] flex flex-col items-center justify-center ${
               nav === 'notifications'
-                ? 'text-blue-600 dark:text-blue-400'
+                ? 'text-indigo-600 dark:text-indigo-400'
                 : 'text-zinc-500 dark:text-zinc-400'
             }`}
           >
@@ -1303,7 +1601,7 @@ function ZynkoApp() {
       {/* Mobile & Quick Post Composer Sheet */}
       {mobileComposerOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="w-full sm:max-w-lg bg-white dark:bg-zinc-900 rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 space-y-3 border border-zinc-200 dark:border-zinc-800">
+          <div className="w-full sm:max-w-lg bg-white dark:bg-zinc-900 rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 space-y-3 border border-zinc-200 dark:border-zinc-800 max-h-[90vh] overflow-y-auto">
             <div className="w-10 h-1.5 bg-zinc-300 dark:bg-zinc-700 rounded-full mx-auto sm:hidden" />
             <div className="flex items-center justify-between">
               <h2 className="font-display font-bold text-base">Create Post</h2>
@@ -1336,6 +1634,7 @@ function ZynkoApp() {
         <ProfileSetupModal
           firebaseUser={firebaseUser}
           existingProfile={myProfile}
+          userDoc={userDoc}
           onComplete={() => {
             setEditingProfile(false);
             showToast('Profile saved');
@@ -1344,7 +1643,27 @@ function ZynkoApp() {
         />
       )}
 
-      {/* Fullscreen Image Lightbox */}
+      {/* Post-Login Customer Service Modal */}
+      {supportOpen && (
+        <CustomerServiceModal
+          uid={firebaseUser.uid}
+          userEmail={firebaseUser.email || ''}
+          userName={myProfile?.name || firebaseUser.displayName || 'Zynko User'}
+          onClose={() => setSupportOpen(false)}
+          onImageClick={setLightboxSrc}
+        />
+      )}
+
+      {/* Fullscreen Collage Gallery Modal */}
+      {galleryState && (
+        <FullscreenGallery
+          mediaIds={galleryState.mediaIds}
+          initialIndex={galleryState.index}
+          onClose={() => setGalleryState(null)}
+        />
+      )}
+
+      {/* Fullscreen Single Image Lightbox */}
       {lightboxSrc && (
         <div
           onClick={() => setLightboxSrc(null)}

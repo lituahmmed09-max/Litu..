@@ -1,18 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
+  limit,
   onSnapshot,
   orderBy,
   query,
-  limit,
 } from 'firebase/firestore';
 import {
   ArrowLeft,
+  Ban,
   Film,
   Image as ImageIcon,
   Loader2,
   MessageSquarePlus,
+  Mic,
   Send,
+  Smile,
+  Square,
+  Users,
   X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -20,12 +25,18 @@ import {
   compressImageToJpegBase64,
   formatRelativeTime,
   pairId,
+  readAudioAsBase64,
   readVideoAsBase64,
   toMillis,
 } from '../lib/utils';
-import { sendChatMessage } from '../lib/zynkoApi';
+import {
+  createGroupChat,
+  sendChatMessage,
+  sendGroupMessage,
+} from '../lib/zynkoApi';
 import {
   ConversationDoc,
+  GroupDoc,
   MediaMimeType,
   MessageDoc,
   PublicProfile,
@@ -36,22 +47,37 @@ interface MessengerViewProps {
   currentUid: string;
   currentName: string;
   conversations: ConversationDoc[];
+  groups: GroupDoc[];
   profiles: PublicProfile[];
+  blockedIds: string[];
   initialTargetUid?: string | null;
+  initialGroupId?: string | null;
   onImageClick: (src: string) => void;
 }
+
+const STICKERS = ['💜', '🔥', '😂', '🎉', '✨', '🙌', '🥳', '💯', '😍', '🤝'];
 
 export const MessengerView: React.FC<MessengerViewProps> = ({
   currentUid,
   currentName,
   conversations,
+  groups,
   profiles,
+  blockedIds,
   initialTargetUid,
+  initialGroupId,
   onImageClick,
 }) => {
+  const [threadMode, setThreadMode] = useState<'dm' | 'group'>(
+    initialGroupId ? 'group' : 'dm'
+  );
   const [selectedUid, setSelectedUid] = useState<string | null>(
     initialTargetUid || null
   );
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(
+    initialGroupId || null
+  );
+
   const [messages, setMessages] = useState<MessageDoc[]>([]);
   const [text, setText] = useState('');
   const [pendingMedia, setPendingMedia] = useState<{
@@ -61,8 +87,19 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   } | null>(null);
   const [sending, setSending] = useState(false);
   const [showNewPicker, setShowNewPicker] = useState(false);
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [showStickers, setShowStickers] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
   const [error, setError] = useState('');
+
+  // Group creation state
+  const [groupName, setGroupName] = useState('');
+  const [groupMembers, setGroupMembers] = useState<string[]>([]);
+
+  // Voice recording state
+  const [recording, setRecording] = useState(false);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLInputElement>(null);
@@ -70,9 +107,19 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
 
   useEffect(() => {
     if (initialTargetUid) {
+      setThreadMode('dm');
       setSelectedUid(initialTargetUid);
+      setSelectedGroupId(null);
     }
   }, [initialTargetUid]);
+
+  useEffect(() => {
+    if (initialGroupId) {
+      setThreadMode('group');
+      setSelectedGroupId(initialGroupId);
+      setSelectedUid(null);
+    }
+  }, [initialGroupId]);
 
   const profileMap = useMemo(() => {
     const map = new Map<string, PublicProfile>();
@@ -80,18 +127,23 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
     return map;
   }, [profiles]);
 
-  const activeConvId = selectedUid ? pairId(currentUid, selectedUid) : null;
+  const activeConvId =
+    threadMode === 'dm' && selectedUid ? pairId(currentUid, selectedUid) : null;
 
   useEffect(() => {
-    if (!activeConvId) {
+    const targetPath =
+      threadMode === 'group' && selectedGroupId
+        ? collection(db, 'groups', selectedGroupId, 'messages')
+        : activeConvId
+          ? collection(db, 'conversations', activeConvId, 'messages')
+          : null;
+
+    if (!targetPath) {
       setMessages([]);
       return;
     }
-    const q = query(
-      collection(db, 'conversations', activeConvId, 'messages'),
-      orderBy('createdAt', 'asc'),
-      limit(150)
-    );
+
+    const q = query(targetPath, orderBy('createdAt', 'asc'), limit(150));
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -106,16 +158,14 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
         }, 60);
       },
       (err) => {
-        handleFirestoreError(
-          err,
-          OperationType.LIST,
-          `conversations/${activeConvId}/messages`,
-          true
-        );
+        handleFirestoreError(err, OperationType.LIST, 'messages', true);
       }
     );
     return () => unsub();
-  }, [activeConvId]);
+  }, [threadMode, activeConvId, selectedGroupId]);
+
+  const isBlockedThread =
+    threadMode === 'dm' && selectedUid ? blockedIds.includes(selectedUid) : false;
 
   const handleAttachImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -151,26 +201,78 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
     e.target.value = '';
   };
 
-  const handleSend = async (e: React.FormEvent) => {
+  const toggleVoiceRecording = async () => {
+    if (recording) {
+      recorderRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+    setError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/mp4' });
+        try {
+          const b64 = await readAudioAsBase64(blob);
+          setPendingMedia({
+            mimeType: 'audio/mp4',
+            dataBase64: b64,
+            previewUrl: URL.createObjectURL(blob),
+          });
+        } catch (err: unknown) {
+          setError(err instanceof Error ? err.message : 'Voice note too large.');
+        }
+      };
+      recorder.start();
+      recorderRef.current = recorder;
+      setRecording(true);
+    } catch {
+      setError('Microphone permission denied or unavailable.');
+    }
+  };
+
+  const handleSend = async (e: React.FormEvent, sticker?: string) => {
     e.preventDefault();
-    if (!selectedUid || (!text.trim() && !pendingMedia) || sending) return;
+    if (isBlockedThread || sending) return;
+    if (!sticker && !text.trim() && !pendingMedia) return;
+
     setSending(true);
     setError('');
     try {
-      await sendChatMessage({
-        senderUid: currentUid,
-        senderName: currentName,
-        recipientUid: selectedUid,
-        text,
-        mediaItem: pendingMedia
-          ? {
-              mimeType: pendingMedia.mimeType,
-              dataBase64: pendingMedia.dataBase64,
-            }
-          : null,
-      });
-      setText('');
-      setPendingMedia(null);
+      if (threadMode === 'dm' && selectedUid) {
+        await sendChatMessage({
+          senderUid: currentUid,
+          senderName: currentName,
+          recipientUid: selectedUid,
+          text: sticker ? '' : text,
+          sticker,
+          mediaItem: pendingMedia
+            ? { mimeType: pendingMedia.mimeType, dataBase64: pendingMedia.dataBase64 }
+            : null,
+        });
+      } else if (threadMode === 'group' && selectedGroupId) {
+        await sendGroupMessage({
+          groupId: selectedGroupId,
+          senderUid: currentUid,
+          senderName: currentName,
+          text: sticker ? '' : text,
+          sticker,
+          mediaItem: pendingMedia
+            ? { mimeType: pendingMedia.mimeType, dataBase64: pendingMedia.dataBase64 }
+            : null,
+        });
+      }
+      if (!sticker) {
+        setText('');
+        setPendingMedia(null);
+      }
+      setShowStickers(false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Message failed to send.');
     } finally {
@@ -178,7 +280,26 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
     }
   };
 
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!groupName.trim()) return;
+    const gid = await createGroupChat({
+      creatorUid: currentUid,
+      name: groupName,
+      memberIds: groupMembers,
+    });
+    setGroupName('');
+    setGroupMembers([]);
+    setShowCreateGroup(false);
+    setThreadMode('group');
+    setSelectedGroupId(gid);
+    setSelectedUid(null);
+  };
+
   const selectedProfile = selectedUid ? profileMap.get(selectedUid) : null;
+  const selectedGroup = groups.find((g) => g.id === selectedGroupId) || null;
+  const hasSelection = Boolean(selectedUid || selectedGroupId);
+
   const availablePeople = useMemo(() => {
     const q = pickerSearch.trim().toLowerCase();
     return profiles.filter(
@@ -186,32 +307,76 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
         p.userId !== currentUid &&
         p.accountStatus !== 'BANNED' &&
         p.accountStatus !== 'REMOVED' &&
+        !blockedIds.includes(p.userId) &&
         (!q ||
           p.name.toLowerCase().includes(q) ||
           p.username.toLowerCase().includes(q))
     );
-  }, [profiles, currentUid, pickerSearch]);
+  }, [profiles, currentUid, blockedIds, pickerSearch]);
 
   return (
-    <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-12 h-[calc(100vh-11rem)] md:h-[calc(100vh-7.5rem)] min-h-[480px]">
-      {/* Left: Conversations List */}
+    <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800/80 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-12 h-[calc(100vh-11rem)] md:h-[calc(100vh-7.5rem)] min-h-[500px]">
+      {/* Left Pane: Chats & Groups */}
       <div
         className={`md:col-span-5 lg:col-span-4 border-r border-zinc-200/80 dark:border-zinc-800/80 flex flex-col min-h-0 ${
-          selectedUid ? 'hidden md:flex' : 'flex'
+          hasSelection ? 'hidden md:flex' : 'flex'
         }`}
       >
-        <div className="p-4 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
-          <h1 className="font-display font-bold text-lg text-zinc-900 dark:text-zinc-50">
-            Messenger
-          </h1>
-          <button
-            type="button"
-            onClick={() => setShowNewPicker((v) => !v)}
-            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-          >
-            <MessageSquarePlus className="w-4 h-4" />
-            New
-          </button>
+        <div className="p-4 border-b border-zinc-100 dark:border-zinc-800 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="font-display font-bold text-lg text-zinc-900 dark:text-zinc-50">
+              Messenger
+            </h1>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreateGroup((v) => !v);
+                  setShowNewPicker(false);
+                }}
+                className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5" />
+                Group
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNewPicker((v) => !v);
+                  setShowCreateGroup(false);
+                }}
+                className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 text-xs font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                Chat
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 p-1 bg-zinc-100 dark:bg-zinc-800 rounded-xl text-xs font-medium">
+            <button
+              type="button"
+              onClick={() => setThreadMode('dm')}
+              className={`py-1.5 rounded-lg cursor-pointer ${
+                threadMode === 'dm'
+                  ? 'bg-white dark:bg-zinc-900 shadow-sm text-zinc-900 dark:text-zinc-100'
+                  : 'text-zinc-500'
+              }`}
+            >
+              Direct ({conversations.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setThreadMode('group')}
+              className={`py-1.5 rounded-lg cursor-pointer ${
+                threadMode === 'group'
+                  ? 'bg-white dark:bg-zinc-900 shadow-sm text-zinc-900 dark:text-zinc-100'
+                  : 'text-zinc-500'
+              }`}
+            >
+              Groups ({groups.length})
+            </button>
+          </div>
         </div>
 
         {showNewPicker && (
@@ -229,7 +394,9 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                   key={p.userId}
                   type="button"
                   onClick={() => {
+                    setThreadMode('dm');
                     setSelectedUid(p.userId);
+                    setSelectedGroupId(null);
                     setShowNewPicker(false);
                   }}
                   className="w-full px-2.5 py-2 rounded-xl hover:bg-white dark:hover:bg-zinc-800 flex items-center gap-2.5 text-left cursor-pointer"
@@ -242,12 +409,8 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                     size="xs"
                   />
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                      {p.name}
-                    </div>
-                    <div className="text-[11px] text-zinc-500 truncate">
-                      @{p.username}
-                    </div>
+                    <div className="text-xs font-semibold truncate">{p.name}</div>
+                    <div className="text-[11px] text-zinc-500 truncate">@{p.username}</div>
                   </div>
                 </button>
               ))}
@@ -255,98 +418,204 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
           </div>
         )}
 
+        {showCreateGroup && (
+          <form
+            onSubmit={handleCreateGroup}
+            className="p-3 border-b border-zinc-100 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/40 space-y-2"
+          >
+            <input
+              type="text"
+              required
+              value={groupName}
+              onChange={(e) => setGroupName(e.target.value)}
+              placeholder="Group name..."
+              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs"
+            />
+            <div className="max-h-32 overflow-y-auto space-y-1 zynko-scroll">
+              {availablePeople.map((p) => (
+                <label
+                  key={p.userId}
+                  className="flex items-center gap-2 px-2 py-1 text-xs cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={groupMembers.includes(p.userId)}
+                    onChange={(e) =>
+                      setGroupMembers((prev) =>
+                        e.target.checked
+                          ? [...prev, p.userId]
+                          : prev.filter((id) => id !== p.userId)
+                      )
+                    }
+                  />
+                  <span className="truncate">{p.name}</span>
+                </label>
+              ))}
+            </div>
+            <button
+              type="submit"
+              className="w-full py-2 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 text-white text-xs font-semibold cursor-pointer"
+            >
+              Create Group ({groupMembers.length + 1})
+            </button>
+          </form>
+        )}
+
         <div className="flex-1 overflow-y-auto zynko-scroll divide-y divide-zinc-100 dark:divide-zinc-800/60">
-          {conversations.length === 0 ? (
+          {threadMode === 'dm' ? (
+            conversations.length === 0 ? (
+              <div className="p-8 text-center text-xs text-zinc-500">
+                No direct conversations yet.
+              </div>
+            ) : (
+              conversations.map((conv) => {
+                const otherUid =
+                  conv.participantIds.find((id) => id !== currentUid) || '';
+                const other = profileMap.get(otherUid);
+                const isSelected = otherUid === selectedUid;
+                return (
+                  <button
+                    key={conv.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedUid(otherUid);
+                      setSelectedGroupId(null);
+                    }}
+                    className={`w-full p-3.5 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-indigo-50/70 dark:bg-indigo-950/30'
+                        : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
+                    }`}
+                  >
+                    <Avatar
+                      name={other?.name || 'Zynko User'}
+                      avatarUrl={other?.avatarUrl}
+                      avatarMediaId={other?.avatarMediaId}
+                      online={other?.online}
+                      size="md"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm truncate">
+                          {other?.name || 'Zynko User'}
+                        </span>
+                        <span className="text-[11px] text-zinc-400 shrink-0">
+                          {formatRelativeTime(conv.lastMessageAt || conv.updatedAt)}
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                        {conv.lastSenderId === currentUid ? 'You: ' : ''}
+                        {conv.lastMessage || 'Start a conversation'}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })
+            )
+          ) : groups.length === 0 ? (
             <div className="p-8 text-center text-xs text-zinc-500">
-              No conversations yet. Tap New to start chatting.
+              No group chats yet. Tap Group to create one.
             </div>
           ) : (
-            conversations.map((conv) => {
-              const otherUid =
-                conv.participantIds.find((id) => id !== currentUid) || '';
-              const other = profileMap.get(otherUid);
-              const isSelected = otherUid === selectedUid;
-              return (
-                <button
-                  key={conv.id}
-                  type="button"
-                  onClick={() => setSelectedUid(otherUid)}
-                  className={`w-full p-3.5 flex items-center gap-3 text-left transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-blue-50/70 dark:bg-blue-950/30'
-                      : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
-                  }`}
-                >
-                  <Avatar
-                    name={other?.name || 'Zynko User'}
-                    avatarUrl={other?.avatarUrl}
-                    avatarMediaId={other?.avatarMediaId}
-                    online={other?.online}
-                    size="md"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 truncate">
-                        {other?.name || 'Zynko User'}
-                      </span>
-                      <span className="text-[11px] text-zinc-400 shrink-0">
-                        {formatRelativeTime(conv.lastMessageAt || conv.updatedAt)}
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-                      {conv.lastSenderId === currentUid ? 'You: ' : ''}
-                      {conv.lastMessage || 'Start a conversation'}
-                    </p>
+            groups.map((grp) => (
+              <button
+                key={grp.id}
+                type="button"
+                onClick={() => {
+                  setSelectedGroupId(grp.id);
+                  setSelectedUid(null);
+                }}
+                className={`w-full p-3.5 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                  grp.id === selectedGroupId
+                    ? 'bg-indigo-50/70 dark:bg-indigo-950/30'
+                    : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
+                }`}
+              >
+                <div className="w-11 h-11 rounded-full bg-gradient-to-br from-violet-600 to-blue-600 text-white font-semibold flex items-center justify-center shrink-0">
+                  <Users className="w-5 h-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-sm truncate">{grp.name}</span>
+                    <span className="text-[11px] text-zinc-400 shrink-0">
+                      {grp.memberIds.length} members
+                    </span>
                   </div>
-                </button>
-              );
-            })
+                  <p className="text-xs text-zinc-500 truncate mt-0.5">
+                    {grp.lastMessage || 'Group active'}
+                  </p>
+                </div>
+              </button>
+            ))
           )}
         </div>
       </div>
 
-      {/* Right: Active Chat Thread */}
+      {/* Right Pane: Thread */}
       <div
         className={`md:col-span-7 lg:col-span-8 flex flex-col min-h-0 ${
-          selectedUid ? 'flex' : 'hidden md:flex'
+          hasSelection ? 'flex' : 'hidden md:flex'
         }`}
       >
-        {!selectedUid ? (
+        {!hasSelection ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-sm text-zinc-500">
-            Select a conversation or start a new chat.
+            Select a conversation or group chat.
           </div>
         ) : (
           <>
             <div className="px-4 py-3 border-b border-zinc-100 dark:border-zinc-800 flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => setSelectedUid(null)}
-                aria-label="Back to chats"
+                onClick={() => {
+                  setSelectedUid(null);
+                  setSelectedGroupId(null);
+                }}
+                aria-label="Back"
                 className="md:hidden min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
-              <Avatar
-                name={selectedProfile?.name || 'Zynko User'}
-                avatarUrl={selectedProfile?.avatarUrl}
-                avatarMediaId={selectedProfile?.avatarMediaId}
-                online={selectedProfile?.online}
-                size="sm"
-              />
-              <div className="min-w-0">
-                <div className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 truncate">
-                  {selectedProfile?.name || 'Zynko User'}
-                </div>
-                <div className="text-[11px] text-zinc-500">
-                  {selectedProfile?.online ? 'Online now' : `@${selectedProfile?.username || 'zynko'}`}
-                </div>
-              </div>
+              {threadMode === 'dm' ? (
+                <>
+                  <Avatar
+                    name={selectedProfile?.name || 'Zynko User'}
+                    avatarUrl={selectedProfile?.avatarUrl}
+                    avatarMediaId={selectedProfile?.avatarMediaId}
+                    online={selectedProfile?.online}
+                    size="sm"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-sm truncate">
+                      {selectedProfile?.name || 'Zynko User'}
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      {selectedProfile?.online
+                        ? 'Online now'
+                        : `@${selectedProfile?.username || 'zynko'}`}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="w-9 h-9 rounded-full bg-gradient-to-br from-violet-600 to-blue-600 text-white flex items-center justify-center shrink-0">
+                    <Users className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-semibold text-sm truncate">
+                      {selectedGroup?.name || 'Group Chat'}
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      {selectedGroup?.memberIds.length || 0} members
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-3 zynko-scroll bg-zinc-50/50 dark:bg-zinc-950/30">
               {messages.length === 0 ? (
                 <div className="text-center text-xs text-zinc-400 py-8">
-                  Say hello to {selectedProfile?.name || 'your friend'}!
+                  Start the conversation.
                 </div>
               ) : (
                 messages.map((msg) => {
@@ -356,27 +625,36 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                       key={msg.id}
                       className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}
                     >
-                      <div
-                        className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 text-sm space-y-2 ${
-                          mine
-                            ? 'bg-blue-600 text-white rounded-br-md'
-                            : 'bg-white dark:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 rounded-bl-md'
-                        }`}
-                      >
-                        {msg.mediaId && (
-                          <MediaRenderer
-                            mediaId={msg.mediaId}
-                            mimeTypeHint={msg.mediaType}
-                            onImageClick={onImageClick}
-                            className="!max-h-60"
-                          />
-                        )}
-                        {msg.text && (
-                          <p className="whitespace-pre-wrap break-words leading-relaxed">
-                            {msg.text}
-                          </p>
-                        )}
-                      </div>
+                      {!mine && threadMode === 'group' && (
+                        <span className="text-[10px] text-zinc-500 px-1 mb-0.5">
+                          {msg.senderName}
+                        </span>
+                      )}
+                      {msg.sticker ? (
+                        <div className="text-4xl py-1 px-2">{msg.sticker}</div>
+                      ) : (
+                        <div
+                          className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 text-sm space-y-2 ${
+                            mine
+                              ? 'bg-gradient-to-r from-violet-600 to-blue-600 text-white rounded-br-md'
+                              : 'bg-white dark:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-700/80 text-zinc-900 dark:text-zinc-100 rounded-bl-md'
+                          }`}
+                        >
+                          {msg.mediaId && (
+                            <MediaRenderer
+                              mediaId={msg.mediaId}
+                              mimeTypeHint={msg.mediaType}
+                              onImageClick={onImageClick}
+                              className="!max-h-60"
+                            />
+                          )}
+                          {msg.text && (
+                            <p className="whitespace-pre-wrap break-words leading-relaxed">
+                              {msg.text}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <span className="text-[10px] text-zinc-400 mt-1 px-1">
                         {formatRelativeTime(msg.createdAt)}
                       </span>
@@ -387,91 +665,132 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
               <div ref={bottomRef} />
             </div>
 
-            {pendingMedia && (
-              <div className="px-4 pt-2 flex items-center gap-2 border-t border-zinc-100 dark:border-zinc-800">
-                <div className="relative w-16 h-16 rounded-xl overflow-hidden bg-zinc-100 dark:bg-zinc-800">
-                  {pendingMedia.mimeType === 'video/mp4' ? (
-                    <video
-                      src={pendingMedia.previewUrl}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <img
-                      src={pendingMedia.previewUrl}
-                      alt="Preview"
-                      className="w-full h-full object-cover"
-                    />
-                  )}
+            {isBlockedThread ? (
+              <div className="p-4 border-t border-zinc-100 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 flex items-center justify-center gap-2 text-xs text-zinc-500">
+                <Ban className="w-4 h-4 text-red-500" />
+                <span>You have blocked this user. Unblock to resume messaging.</span>
+              </div>
+            ) : (
+              <>
+                {pendingMedia && (
+                  <div className="px-4 pt-2 flex items-center gap-2 border-t border-zinc-100 dark:border-zinc-800">
+                    <div className="relative rounded-xl overflow-hidden bg-zinc-100 dark:bg-zinc-800 p-1">
+                      {pendingMedia.mimeType.startsWith('audio') ? (
+                        <audio src={pendingMedia.previewUrl} controls className="h-8 w-52" />
+                      ) : pendingMedia.mimeType === 'video/mp4' ? (
+                        <video src={pendingMedia.previewUrl} className="w-16 h-16 object-cover rounded-lg" />
+                      ) : (
+                        <img
+                          src={pendingMedia.previewUrl}
+                          alt="Preview"
+                          className="w-16 h-16 object-cover rounded-lg"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setPendingMedia(null)}
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {showStickers && (
+                  <div className="px-4 py-2 border-t border-zinc-100 dark:border-zinc-800 flex items-center gap-2 overflow-x-auto">
+                    {STICKERS.map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={(e) => handleSend(e, s)}
+                        className="text-2xl p-1.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {error && <div className="px-4 py-1 text-xs text-red-500">{error}</div>}
+
+                <form
+                  onSubmit={(e) => handleSend(e)}
+                  className="p-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center gap-1"
+                >
+                  <input
+                    ref={imgRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleAttachImage}
+                    className="hidden"
+                  />
+                  <input
+                    ref={vidRef}
+                    type="file"
+                    accept="video/mp4,video/*"
+                    onChange={handleAttachVideo}
+                    className="hidden"
+                  />
                   <button
                     type="button"
-                    onClick={() => setPendingMedia(null)}
-                    className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center"
+                    onClick={() => imgRef.current?.click()}
+                    aria-label="Send photo"
+                    className="min-h-[40px] min-w-[40px] rounded-xl text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center cursor-pointer"
                   >
-                    <X className="w-3 h-3" />
+                    <ImageIcon className="w-4 h-4" />
                   </button>
-                </div>
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => vidRef.current?.click()}
+                    aria-label="Send video"
+                    className="min-h-[40px] min-w-[40px] rounded-xl text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center cursor-pointer"
+                  >
+                    <Film className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleVoiceRecording}
+                    aria-label="Voice note"
+                    className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center cursor-pointer ${
+                      recording
+                        ? 'bg-red-600 text-white'
+                        : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    {recording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowStickers((v) => !v)}
+                    aria-label="Stickers"
+                    className="min-h-[40px] min-w-[40px] rounded-xl text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center cursor-pointer"
+                  >
+                    <Smile className="w-4 h-4" />
+                  </button>
+                  <input
+                    type="text"
+                    maxLength={3000}
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    placeholder={recording ? 'Recording voice note...' : 'Write a message...'}
+                    className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sending || (!text.trim() && !pendingMedia)}
+                    aria-label="Send message"
+                    className="min-h-[42px] min-w-[42px] rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 disabled:opacity-45 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    {sending ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Send className="w-4 h-4" />
+                    )}
+                  </button>
+                </form>
+              </>
             )}
-
-            {error && (
-              <div className="px-4 py-1.5 text-xs text-red-500">{error}</div>
-            )}
-
-            <form
-              onSubmit={handleSend}
-              className="p-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center gap-1.5"
-            >
-              <input
-                ref={imgRef}
-                type="file"
-                accept="image/*"
-                onChange={handleAttachImage}
-                className="hidden"
-              />
-              <input
-                ref={vidRef}
-                type="file"
-                accept="video/mp4,video/*"
-                onChange={handleAttachVideo}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => imgRef.current?.click()}
-                aria-label="Send photo"
-                className="min-h-[42px] min-w-[42px] rounded-xl text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center cursor-pointer"
-              >
-                <ImageIcon className="w-5 h-5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => vidRef.current?.click()}
-                aria-label="Send video"
-                className="min-h-[42px] min-w-[42px] rounded-xl text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center cursor-pointer"
-              >
-                <Film className="w-5 h-5" />
-              </button>
-              <input
-                type="text"
-                maxLength={3000}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder="Write a message..."
-                className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-              <button
-                type="submit"
-                disabled={sending || (!text.trim() && !pendingMedia)}
-                aria-label="Send message"
-                className="min-h-[42px] min-w-[42px] rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white flex items-center justify-center cursor-pointer"
-              >
-                {sending ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Send className="w-4 h-4" />
-                )}
-              </button>
-            </form>
           </>
         )}
       </div>
